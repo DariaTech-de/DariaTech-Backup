@@ -21,6 +21,9 @@ platforms = [
     *[(rid, label, f"DariaTechBackupAgent-{rid}.tar.gz", source / f"DariaTechBackupAgent-{rid}-package" / f"DariaTechBackupAgent-{version}-{rid}.tar.gz")
       for rid, label in [("linux-x64", "Linux x64"), ("linux-arm64", "Linux ARM64"), ("osx-arm64", "macOS Apple Silicon"), ("osx-x64", "macOS Intel")]],
 ]
+# A private build with the disk image module carries subscription-licensed code and is never released.
+if list(source.rglob("PRIVATE-BUILD-WITH-DISK-IMAGE.txt")) or list(source.rglob("*-private-image.tar.gz")):
+    raise SystemExit("A private disk image build is among the artifacts; it must not be published")
 windows_version = (source / "DariaTechBackupSetup-win-x64-unsigned" / "agent-version.txt").read_text().strip()
 if windows_version != version + ".0":
     raise SystemExit(f"Windows installer version {windows_version} does not match {version}")

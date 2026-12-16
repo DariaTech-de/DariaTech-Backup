@@ -1,4 +1,8 @@
-param([string]$Compiler="${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",[ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionOverride)
+param([string]$Compiler="${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",[ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionOverride,
+ # Private builds only: bundles the engine with the subscription-licensed provider modules so whole disks can be
+ # backed up and restored as images. Such an installer is for your own devices and must never be published;
+ # see docs/DISK_IMAGE.md and proprietary/LICENSE.
+ [switch]$WithDiskImage)
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $brand=Get-Content branding/product.json -Raw | ConvertFrom-Json
@@ -15,14 +19,19 @@ $version=([xml](Get-Content DariaTech/Agent/DariaTech.Agent.csproj)).Project.Pro
 if ($VersionOverride) { $version=$VersionOverride }
 dotnet publish DariaTech/Agent/DariaTech.Agent.csproj -c Release -r win-x64 --self-contained true -p:Version=$version -o artifacts/windows/agent
 if ($LASTEXITCODE) { throw 'Agent publish failed' }
-dotnet publish Executables/Duplicati.Server/Duplicati.Server.csproj -c Release -r win-x64 --self-contained true -p:DariaTechOssOnly=true -o artifacts/windows/engine
-if ($LASTEXITCODE) { throw 'OSS engine publish failed' }
+$ossOnly=if($WithDiskImage){'false'}else{'true'}
+dotnet publish Executables/Duplicati.Server/Duplicati.Server.csproj -c Release -r win-x64 --self-contained true -p:DariaTechOssOnly=$ossOnly -o artifacts/windows/engine
+if ($LASTEXITCODE) { throw 'Engine publish failed' }
 # Devices are managed from the Console only: the packaged engine serves a notice instead of the Duplicati web
 # interface (with its remote-control and update settings). Only packaged files change, not engine code.
 Remove-Item artifacts/windows/engine/webroot -Recurse -Force
 Copy-Item DariaTech/Agent/local-ui artifacts/windows/engine/webroot -Recurse
 $restricted=Get-ChildItem artifacts/windows/engine -Recurse -File | Where-Object { $_.Name -match '(?i)(Proprietary|Office365|GoogleWorkspace|DiskImage).*\.(dll|exe)$' }
-if($restricted){throw 'Subscription-restricted binaries found in OSS payload'}
+if($WithDiskImage) {
+ if(!($restricted | Where-Object { $_.Name -eq 'Duplicati.Proprietary.DiskImage.dll' })){throw 'Disk image module missing from the engine payload'}
+ New-Item -ItemType Directory artifacts/windows/agent/legal -Force | Out-Null
+ Copy-Item proprietary/LICENSE artifacts/windows/agent/legal/Duplicati-proprietary-LICENSE.txt
+} elseif($restricted){throw 'Subscription-restricted binaries found in OSS payload'}
 $cache=(dotnet nuget locals global-packages --list) -replace '^global-packages:\s*',''
 foreach ($package in 'microsoft.netcore.app.runtime.win-x64','microsoft.aspnetcore.app.runtime.win-x64') {
  $root=Join-Path $cache $package
@@ -54,3 +63,7 @@ if ($numericVersion -ne "$version.0") { throw "Installer PE version $numericVers
 (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content "$file.sha256" -Encoding ASCII
 
 "$version.0" | Set-Content artifacts/installer/agent-version.txt -Encoding ASCII
+# The marker travels with the build output: release steps refuse an installer that carries the image module.
+$marker='artifacts/installer/PRIVATE-BUILD-WITH-DISK-IMAGE.txt'
+if($WithDiskImage){'Contains subscription-licensed provider modules (proprietary/LICENSE). For your own devices only; do not publish or pass on.' | Set-Content $marker -Encoding ASCII}
+elseif(Test-Path $marker){Remove-Item $marker -Force}

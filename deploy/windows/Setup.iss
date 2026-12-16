@@ -73,7 +73,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 var ConnectionPage: TInputQueryWizardPage;
     Token, TokenFile, ConsoleUrl, EnginePassword, EnginePasswordFile: String;
     SetupError: String;
-    AllowManaged, AllowRemote: Boolean; CommandKeyFile: String;
+    AllowManaged, AllowRemote, AllowImageRestore: Boolean; CommandKeyFile: String;
 
 function InstallSucceeded: Boolean;
 begin
@@ -101,6 +101,7 @@ begin
  EnginePasswordFile := ExpandConstant('{param:enginepasswordfile|}');
  AllowManaged := ExpandConstant('{param:allowmanaged|0}') = '1';
  AllowRemote := ExpandConstant('{param:allowremote|0}') = '1';
+ AllowImageRestore := ExpandConstant('{param:allowimagerestore|0}') = '1';
  CommandKeyFile := ExpandConstant('{param:commandkeyfile|}');
  ConnectionPage := CreateInputQueryPage(wpSelectDir, 'Gerät registrieren',
   'Mit Ihrer DariaTech Console verbinden',
@@ -142,6 +143,7 @@ begin
   if (CommandKeyFile = '') or (Pos('"', CommandKeyFile) > 0) then RaiseException('Für Fernaktionen ist /commandkeyfile mit dem Schlüssel der Console erforderlich.');
   Extra := Extra + ' -AllowRemoteCommands -CommandKeyFile "' + CommandKeyFile + '"';
  end;
+ if (Action = 'Prepare') and AllowImageRestore then Extra := Extra + ' -AllowDiskImageRestore';
  if Action = 'Prepare' then ShowStatus('Geschütztes Datenverzeichnis wird vorbereitet …')
  else ShowStatus('Gerät wird bei der Console registriert und der Dienst gestartet …');
  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),

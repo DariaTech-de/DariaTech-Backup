@@ -7,7 +7,10 @@ param(
  # Local administrator opt-in for Console-signed remote actions: pins the Console's public command key and
  # creates the protected restore folder that remote restores write into.
  [switch]$AllowRemoteCommands,
- [string]$CommandKeyFile
+ [string]$CommandKeyFile,
+ # Local administrator opt-in for restoring a disk image onto a whole disk of this device. It overwrites that
+ # disk completely, so it is separate from the file restore opt-in and only valid together with remote actions.
+ [switch]$AllowDiskImageRestore
 )
 $ErrorActionPreference='Stop'
 # The installer launches Windows PowerShell 5.1. Do not inherit PowerShell 7
@@ -63,7 +66,7 @@ if ($Action -eq 'Prepare') {
  if (Get-NetTCPConnection -LocalPort 8210 -State Listen -ErrorAction SilentlyContinue) { throw 'Port 8210 is in use; stop the conflicting application before installation' }
  $agentConfiguration=@{ConsoleUrl=$uri.AbsoluteUri.TrimEnd('/');EngineUrl='http://127.0.0.1:8210';StateDirectory=$state;HeartbeatSeconds=60;ManageEngine=$true}
  if ($old -and $old.Agent) {
-  foreach($property in 'AllowSaasWorkloads','AllowSaasRestore','AllowedSaasTenants','AllowUnlicensedSaasDevelopment','ExternalEngineExecutable','AllowManagedConfiguration','AllowRemoteCommands','CommandPublicKeyFile','RestoreRoot','AllowAgentUpdates','UpdatePublicKeyFile','UpdateDownloadHosts') {
+  foreach($property in 'AllowSaasWorkloads','AllowSaasRestore','AllowedSaasTenants','AllowUnlicensedSaasDevelopment','ExternalEngineExecutable','AllowManagedConfiguration','AllowRemoteCommands','CommandPublicKeyFile','RestoreRoot','AllowDiskImageRestore','AllowAgentUpdates','UpdatePublicKeyFile','UpdateDownloadHosts') {
    if ($old.Agent.PSObject.Properties.Name -contains $property) { $agentConfiguration[$property]=$old.Agent.$property }
   }
  }
@@ -90,6 +93,10 @@ if ($Action -eq 'Prepare') {
   Set-Acl -Path $restoreRoot -AclObject $restoreAcl
   $agentConfiguration.AllowRemoteCommands=$true;$agentConfiguration.CommandPublicKeyFile=$pinned
   if (!$agentConfiguration.RestoreRoot) { $agentConfiguration.RestoreRoot=$restoreRoot }
+ }
+ if ($AllowDiskImageRestore) {
+  if (!$agentConfiguration.AllowRemoteCommands) { throw 'Disk image restore requires remote actions: also pass the remote action opt-in with the Console command key' }
+  $agentConfiguration.AllowDiskImageRestore=$true
  }
  @{Agent=$agentConfiguration;Logging=@{LogLevel=@{Default='Information'}}} |
   ConvertTo-Json -Depth 5 | Set-Content (Join-Path $InstallDirectory 'appsettings.json') -Encoding UTF8

@@ -39,6 +39,7 @@ jobs:
           import hashlib,pathlib
           root=pathlib.Path('installer')
           if hashlib.sha256((root/'DariaTechBackupSetup.exe').read_bytes()).hexdigest()!=(root/'DariaTechBackupSetup.exe.sha256').read_text().strip(): raise SystemExit('Checksum mismatch')
+          if (root/'PRIVATE-BUILD-WITH-DISK-IMAGE.txt').exists(): raise SystemExit('A private disk image build must not be published')
           PY
       - name: Publish unsigned pilot prerelease
         run: |

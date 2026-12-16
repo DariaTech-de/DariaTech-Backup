@@ -64,6 +64,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if ($env:RELEASE_TAG -notmatch '^agent-v[0-9A-Za-z.-]+$') { throw 'Invalid release tag' }
+          if (Test-Path artifacts/installer/PRIVATE-BUILD-WITH-DISK-IMAGE.txt) { throw 'A private disk image build must not be published' }
           @'
           Windows x64 pilot installer with self-contained DariaTech Agent and OSS Duplicati engine.
 
