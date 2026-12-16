@@ -12,6 +12,12 @@ public sealed partial class DuplicatiAdapter
   // A recovery copy never reads its sources (they belong to the original device), so they are not authorized here.
   if(!restoreOnly)SourceChecks.AuthorizeFiles(agentOptions,assignment.Definition.Sources);
   if(assignment.Definition.Saas is {} source)await RequireSaasProvider(source,false,ct);
+  if(assignment.Definition.DiskImage is not null)
+  {
+   // A recovery copy never reads a disk of this device; it only needs the module to restore.
+   if(!restoreOnly)DiskImageWorkloads.Authorize(agentOptions);
+   await RequireDiskImageModule(restoreOnly,ct);
+  }
   var tag=$"DariaTechManaged:{assignment.JobId:D}";
   // A taken-over job waits for its database rebuild before anything else changes (the rebuild is an engine task).
   if(await FindManaged(tag,ct) is {Length:>0} existing&&!await AdoptionFinished(existing,ct))throw new AdoptionPendingException();
@@ -42,13 +48,18 @@ public sealed partial class DuplicatiAdapter
    foreach(var option in SaasPolicy.Options(saas))settings[option.Key]=option.Value;
    sources=["@"+mountPoint+"|"+SaasPolicy.Key(saas.Provider)+"://"];
   }
+  if(definition.DiskImage is {} image)
+  {
+   foreach(var option in DiskImageWorkloads.EngineOptions())settings[option.Key]=option.Value;
+   sources=[DiskImageWorkloads.Source(agentOptions,assignment.JobId,image.Disk)];
+  }
   var requiredMounts=SourceChecks.RequiredMounts(agentOptions,definition);
   if(definition.Proxmox is {} guests)
   {
    if(definition.Filters.Length>0)throw new InvalidOperationException("Image archives cannot be partially excluded");
    sources=[ProxmoxWorkloads.Authorize(agentOptions,assignment.JobId,guests)+Path.DirectorySeparatorChar];
   }
-  if(requiredMounts.Length>0||definition.Proxmox is not null||agentOptions.AllowProxmoxSnapshots&&definition.Saas is null)
+  if(requiredMounts.Length>0||definition.Proxmox is not null||agentOptions.AllowProxmoxSnapshots&&definition.Saas is null&&definition.DiskImage is null)
   {
    var binding=new ManagedSourceBinding(assignment.JobId,assignment.Revision,sources,requiredMounts,definition.Proxmox);
    // Immutable revision in the hook prevents a failed engine PUT from changing the old job's preflight.
@@ -71,14 +82,14 @@ public sealed partial class DuplicatiAdapter
    try{await EnsureFolder(definition.TargetUrl,definition.BackendOptions,ct);}catch(Exception error)when(error is HttpRequestException or TaskCanceledException&&!ct.IsCancellationRequested){}
   if(!string.IsNullOrEmpty(id))
   {
-   BindSaasJob(id,assignment,mountPoint);BindSourceJob(id,assignment);BindRestoreOnly(id,restoreOnly);
+   BindSaasJob(id,assignment,mountPoint);BindSourceJob(id,assignment);BindRestoreOnly(id,restoreOnly);BindDiskImageJob(id,assignment);
    if(adopting){await StartAdoption(id,assignment.JobId,ct);throw new AdoptionPendingException();}
    return id;
   }
   // Reconcile using stable engine tags rather than an in-memory response; safe after a service crash.
   using var result=await client.GetAsync("/api/v1/backups",ct);result.EnsureSuccessStatusCode();using var updated=JsonDocument.Parse(await result.Content.ReadAsStreamAsync(ct));
   var assignedId=updated.RootElement.EnumerateArray().Where(x=>Get(Get(x,"Backup"),"Tags") is var t&&t.ValueKind==JsonValueKind.Array&&t.EnumerateArray().Any(v=>v.GetString()==tag)).Select(x=>Get(Get(x,"Backup"),"ID").ToString()).Single();
-  BindSaasJob(assignedId,assignment,mountPoint);BindSourceJob(assignedId,assignment);BindRestoreOnly(assignedId,restoreOnly);
+  BindSaasJob(assignedId,assignment,mountPoint);BindSourceJob(assignedId,assignment);BindRestoreOnly(assignedId,restoreOnly);BindDiskImageJob(assignedId,assignment);
   if(adopting){await StartAdoption(assignedId,assignment.JobId,ct);throw new AdoptionPendingException();}
   return assignedId;
  }

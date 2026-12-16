@@ -9,7 +9,7 @@ public static class UnixProvisioning
   if(OperatingSystem.IsWindows()||UnixPrivatePaths.EffectiveUserId!=0)throw new InvalidOperationException("Unix service provisioning requires root");
   var values=new Dictionary<string,string>(StringComparer.Ordinal);var flags=new HashSet<string>(StringComparer.Ordinal);
   var allowed=new HashSet<string>(["--agent-config","--console-url","--state-directory","--engine-port","--enrollment-token-file","--command-key-file","--update-key-file","--restore-root","--external-engine","--saas-tenants","--proxmox-guest-ids","--proxmox-dump-root","--file-source-roots","--required-mounts-file","--proxmox-restore-guest-ids","--proxmox-restore-storages"],StringComparer.Ordinal);
-  var switches=new HashSet<string>(["--allow-remote-commands","--allow-managed-configuration","--allow-agent-updates","--allow-saas","--allow-saas-restore","--allow-proxmox-snapshots","--allow-proxmox-restore"],StringComparer.Ordinal);
+  var switches=new HashSet<string>(["--allow-remote-commands","--allow-managed-configuration","--allow-agent-updates","--allow-saas","--allow-saas-restore","--allow-proxmox-snapshots","--allow-proxmox-restore","--allow-disk-image-restore"],StringComparer.Ordinal);
   for(var i=1;i<args.Length;i++)
   {
    if(switches.Contains(args[i])){if(!flags.Add(args[i]))throw new InvalidOperationException("Duplicate provisioning option");continue;}
@@ -62,6 +62,7 @@ public static class UnixProvisioning
   options.AllowAgentUpdates|=flags.Contains("--allow-agent-updates");
   options.AllowSaasWorkloads|=flags.Contains("--allow-saas");
   options.AllowSaasRestore|=flags.Contains("--allow-saas-restore");
+  options.AllowDiskImageRestore|=flags.Contains("--allow-disk-image-restore");
   options.ConfigurationFile=config;options.Validate();EngineInstallation.Resolve(options);
   var state=new ProtectedState(options);
   if(state.Read<AgentIdentity>("identity.bin") is null)

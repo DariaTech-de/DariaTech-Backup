@@ -30,6 +30,8 @@ public sealed class AgentOptions
  public string[] AllowedSaasTenants {get;set;}=[];
  public bool AllowUnlicensedSaasDevelopment {get;set;}
  public string? ExternalEngineExecutable {get;set;}
+ // Remote restore of a whole-disk image overwrites a disk of this device.
+ public bool AllowDiskImageRestore {get;set;}
  public string Platform=>(OperatingSystem.IsWindows()?"win":OperatingSystem.IsMacOS()?"osx":OperatingSystem.IsLinux()?"linux":"unknown")+"-"+(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture==System.Runtime.InteropServices.Architecture.Arm64?"arm64":System.Runtime.InteropServices.RuntimeInformation.OSArchitecture==System.Runtime.InteropServices.Architecture.X64?"x64":"unsupported");
  public string Version=>typeof(AgentOptions).Assembly.GetName().Version?.ToString()??"unknown";
  public void Validate()
@@ -42,6 +44,7 @@ public sealed class AgentOptions
   if(AllowSaasWorkloads&&(!ManageEngine||AllowedSaasTenants is not {Length:>0 and <=100}||AllowedSaasTenants.Any(string.IsNullOrWhiteSpace)))throw new InvalidOperationException("SaaS requires a managed engine and local cloud-tenant allowlist");
   if(AllowSaasRestore&&(!AllowSaasWorkloads||!AllowRemoteCommands))throw new InvalidOperationException("SaaS restore requires local SaaS and signed-command opt-ins");
   if(AllowUnlicensedSaasDevelopment&&!SaasWorkloads.DevelopmentTestingAllowed)throw new InvalidOperationException("Unlicensed SaaS testing requires the isolated development environment");
+  if(AllowDiskImageRestore&&(!AllowRemoteCommands||!(OperatingSystem.IsWindows()||OperatingSystem.IsLinux())))throw new InvalidOperationException("Disk image restore requires Windows or Linux and the signed-command opt-in");
   if(AllowRemoteCommands&&!ManageEngine)throw new InvalidOperationException("Remote commands require an installer-managed engine instance");
   if(AllowRemoteCommands&&(string.IsNullOrWhiteSpace(CommandPublicKeyFile)||!File.Exists(CommandPublicKeyFile)))throw new InvalidOperationException("Pinned command public key required");
   if(AllowAgentUpdates&&!OperatingSystem.IsWindows()&&(ConfigurationFile is null||!Path.IsPathFullyQualified(ConfigurationFile)))throw new InvalidOperationException("Unix update service configuration required");

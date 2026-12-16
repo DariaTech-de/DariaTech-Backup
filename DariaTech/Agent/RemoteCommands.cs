@@ -18,6 +18,9 @@ public sealed partial class DuplicatiAdapter
   if(command.Action==RemoteAction.RunBackup&&cloudBindings.TryGetValue(command.LocalJobId,out var cloud))await RequireSaasProvider(cloud.Source,false,ct);
   if(command.Action==RemoteAction.RestoreProxmox)return await RestoreProxmox(command,ct);
   if(command.Action==RemoteAction.RestoreSaas)return await RestoreSaas(command,ct);
+  if(command.Action==RemoteAction.RestoreDiskImage)return await RestoreDiskImage(command,ct);
+  // An image consists of raw disk blocks; it goes back onto a disk, never as files into a folder.
+  if(command.Action==RemoteAction.Restore&&IsDiskImageJob(command.LocalJobId))throw new InvalidOperationException("A disk image is restored onto a disk");
   HttpResponseMessage response;
   if(command.Action==RemoteAction.StopBackup)
   {
@@ -163,9 +166,11 @@ public static class RemoteCommands
      RemoteAction.ListRestorePoints or RemoteAction.ListRestoreFiles=>new("Completed",null,null,await adapter.ReadCatalog(command,ct)),
      RemoteAction.BrowseFolders=>new("Completed",null,null,await adapter.BrowseFolders(command,ct)),
      RemoteAction.TestDestination=>await adapter.TestDestination(command,ct),
+     RemoteAction.ListDisks=>new("Completed",null,null,await adapter.ListDisks(command,ct)),
      _=>new("Accepted",await adapter.Dispatch(command,options,ct),null),
     };
    }
+   catch(DiskImageRefusedException refused){receipt=new("Rejected",null,refused.Code);}
    catch(InvalidOperationException){receipt=new("Rejected",null,"PolicyRejected");}
    catch(HttpRequestException){receipt=new("Indeterminate",null,"DispatchIndeterminate");}
    if(state.Read<Guid>("engine-instance.bin")!=instance)receipt=new("Indeterminate",receipt.TaskId,"DispatchIndeterminate");
