@@ -142,13 +142,15 @@ public sealed class DiskImageTests
  public async Task AWholeDiskIsBackedUpAndRestoredThroughTheAgent()
  {
   var dll=Environment.GetEnvironmentVariable("DARIATECH_IMAGE_ENGINE_DLL");var sourceDisk=Environment.GetEnvironmentVariable("DARIATECH_IMAGE_SOURCE_DISK");var targetDisk=Environment.GetEnvironmentVariable("DARIATECH_IMAGE_TARGET_DISK");
-  if(string.IsNullOrWhiteSpace(dll)||string.IsNullOrWhiteSpace(sourceDisk)||string.IsNullOrWhiteSpace(targetDisk)){Assert.Ignore("Set DARIATECH_IMAGE_ENGINE_DLL (engine built with the disk image module), DARIATECH_IMAGE_SOURCE_DISK and DARIATECH_IMAGE_TARGET_DISK (a test disk; it is overwritten)");return;}
+  if(string.IsNullOrWhiteSpace(dll)||string.IsNullOrWhiteSpace(sourceDisk)||string.IsNullOrWhiteSpace(targetDisk)){Assert.Ignore("Set DARIATECH_IMAGE_ENGINE_DLL (engine built with the disk image module: Duplicati.Server.dll or a published Duplicati.Server executable), DARIATECH_IMAGE_SOURCE_DISK and DARIATECH_IMAGE_TARGET_DISK (a test disk; it is overwritten)");return;}
   var dir=Path.Combine(Path.GetTempPath(),"dariatech-image-"+Guid.NewGuid());Directory.CreateDirectory(dir);
   var destination=Path.Combine(dir,"storage");Directory.CreateDirectory(destination);
   var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();var port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();
   var password=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));var passphrase=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-  var start=new ProcessStartInfo("dotnet"){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
-  foreach(var a in new[]{dll!,"--server-datafolder="+Path.Combine(dir,"engine-db"),"--webservice-interface=loopback","--webservice-port="+port,"--webservice-password="+password,"--webservice-api-only=true","--webservice-allowed-hostnames=localhost,127.0.0.1","--disable-update-check=true","--webservice-suppress-welcome-page=true"})start.ArgumentList.Add(a);
+  // A build output (.dll) is started through dotnet, a published engine (Duplicati.Server.exe) directly.
+  var program=dll!.EndsWith(".dll",StringComparison.OrdinalIgnoreCase)?"dotnet":dll;
+  var start=new ProcessStartInfo(program){RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+  foreach(var a in new[]{program=="dotnet"?dll:null,"--server-datafolder="+Path.Combine(dir,"engine-db"),"--webservice-interface=loopback","--webservice-port="+port,"--webservice-password="+password,"--webservice-api-only=true","--webservice-allowed-hostnames=localhost,127.0.0.1","--disable-update-check=true","--webservice-suppress-welcome-page=true"}.OfType<string>())start.ArgumentList.Add(a);
   start.Environment["DO_NOT_TRACK"]="1";start.Environment["AUTOUPDATER_Duplicati_SKIP_UPDATE"]="1";start.Environment["SETTINGS_ENCRYPTION_KEY"]=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
   using var server=Process.Start(start)!;var started=new TaskCompletionSource();var output=EngineStartWatch.Read(server,port,started);var error=server.StandardError.ReadToEndAsync();
   try

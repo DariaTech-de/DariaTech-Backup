@@ -181,6 +181,9 @@ Bitte führen Sie deshalb einmal einen vollständigen Probelauf mit Ihrem eigene
 - Echter Lauf lokal: Engine mit `-p:DariaTechOssOnly=false` bauen, dann
   `DARIATECH_IMAGE_ENGINE_DLL`, `DARIATECH_IMAGE_SOURCE_DISK` und `DARIATECH_IMAGE_TARGET_DISK` setzen und
   `dotnet test DariaTech/Tests --filter Category=DiskImageEngine` starten. **Der Zieldatenträger wird überschrieben**;
-  nur Test-Datenträger angeben, die die Engine als ganze Datenträger auflistet.
+  nur Test-Datenträger angeben, die die Engine als ganze Datenträger auflistet. Unter Windows braucht die Engine
+  zusätzlich die Schattenkopie-Unterstützung (`Duplicati.Library.WindowsModules.dll`), die ein einfacher Build des
+  Servers nicht erzeugt: dort `artifacts/windows/engine/Duplicati.Server.exe` aus
+  `build-windows-installer.ps1 -WithDiskImage` angeben.
 - Meldungen des Geräts: `DiskImageNotAllowed`, `DiskImageRestoreNotAllowed`, `DiskImageModuleMissing`,
   `DiskImageListFailed`, `DiskImageEngineBusy`, `DiskImageTargetMissing`, `DiskImageTargetInUse`.

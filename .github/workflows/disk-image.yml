@@ -1,13 +1,14 @@
 name: Disk image
 # Whole-disk images use the engine's disk image module, which the open-source packages do not contain.
-# This workflow proves a real image backup and restore on Windows with virtual test disks. Started by hand it
-# can also build a private installer with the module for the repository owner's own devices; such a build is
-# never published as a release (see docs/DISK_IMAGE.md and proprietary/LICENSE).
+# This workflow builds the private installer with the module and proves a real image backup and restore on
+# Windows with virtual test disks, using the engine of that installer. Started by hand it can keep the tested
+# installer as an artifact for the repository owner's own devices; such a build is never published as a release
+# (see docs/DISK_IMAGE.md and proprietary/LICENSE).
 on:
   workflow_dispatch:
     inputs:
       build_private_installer:
-        description: Also build the Windows installer with the disk image module (own devices only, not for distribution)
+        description: Keep the tested Windows installer with the disk image module as an artifact (own devices only, not for distribution)
         type: boolean
         default: false
   push:
@@ -16,6 +17,7 @@ on:
       - 'DariaTech/Agent/DiskImageWorkloads.cs'
       - 'DariaTech/Tests/DiskImageTests.cs'
       - 'deploy/windows/tests/DiskImage.ps1'
+      - 'scripts/build-windows-installer.ps1'
       - '.github/workflows/disk-image.yml'
 concurrency:
   group: disk-image-${{ github.ref }}-${{ github.event_name }}
@@ -36,28 +38,25 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Build the engine with the disk image module
-        run: dotnet build Executables/Duplicati.Server/Duplicati.Server.csproj -c Release -p:DariaTechOssOnly=false
       - name: Partition table and disk number tests of the module
         run: dotnet test Duplicati/UnitTest/Duplicati.UnitTest.csproj -c Release -p:DariaTechOssOnly=false --filter "FullyQualifiedName~RecordedPartitionTableTests|FullyQualifiedName~WindowsDiskNumberTests"
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      # Built on every run so that the tests below cover exactly what would be installed.
+      - name: Build private installer with the disk image module
+        shell: pwsh
+        run: ./scripts/build-windows-installer.ps1 -WithDiskImage
       - name: Build the management tests
         run: dotnet build DariaTech/Tests/DariaTech.Tests.csproj -c Release
       - name: Back up and restore a whole disk through the agent
         shell: pwsh
         run: ./deploy/windows/tests/DiskImage.ps1
-      - name: Install Inno Setup compiler
-        if: github.event_name == 'workflow_dispatch' && inputs.build_private_installer
-        shell: pwsh
-        run: choco install innosetup --no-progress -y
-      - name: Build private installer with the disk image module
-        if: github.event_name == 'workflow_dispatch' && inputs.build_private_installer
-        shell: pwsh
-        run: ./scripts/build-windows-installer.ps1 -WithDiskImage
       - name: Test Windows service installation and enrollment
-        if: github.event_name == 'workflow_dispatch' && inputs.build_private_installer
         shell: pwsh
         run: ./deploy/windows/tests/Smoke.ps1
-      # Stays inside this private repository as a workflow artifact; there is no release or publish step.
+      # Only on request, and only as a workflow artifact inside this private repository; there is no release or
+      # publish step.
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.build_private_installer
         with:

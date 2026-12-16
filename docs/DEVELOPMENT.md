@@ -22,7 +22,7 @@ export DARIATECH_ENGINE_SERVER_DLL="$PWD/Executables/Duplicati.Server/bin/Releas
 dotnet test DariaTech/Tests/DariaTech.Tests.csproj -c Release
 ```
 
-The whole-disk image test (`Category=DiskImageEngine`) needs an engine built with `-p:DariaTechOssOnly=false` and two throw-away test disks; it is skipped unless `DARIATECH_IMAGE_ENGINE_DLL`, `DARIATECH_IMAGE_SOURCE_DISK` and `DARIATECH_IMAGE_TARGET_DISK` are set, and it overwrites the target disk. The "Disk image" workflow runs it on Windows with virtual disks. See [DISK_IMAGE.md](DISK_IMAGE.md).
+The whole-disk image test (`Category=DiskImageEngine`) needs an engine built with `-p:DariaTechOssOnly=false` and two throw-away test disks; it is skipped unless `DARIATECH_IMAGE_ENGINE_DLL`, `DARIATECH_IMAGE_SOURCE_DISK` and `DARIATECH_IMAGE_TARGET_DISK` are set, and it overwrites the target disk. On Windows the engine also needs the shadow copy support that a plain server build does not produce; point the variable at `artifacts/windows/engine/Duplicati.Server.exe` from `build-windows-installer.ps1 -WithDiskImage`. The "Disk image" workflow runs it on Windows with virtual disks. See [DISK_IMAGE.md](DISK_IMAGE.md).
 
 Without engine DLL, that test is explicitly skipped. Without a test PostgreSQL DSN, DB tests fail setup; they are never silently converted to in-memory tests. The engine fixture uses generated secrets, encrypted local storage, actual engine API task execution and byte-for-byte restore verification. It does not expose test credentials in outputs.
 

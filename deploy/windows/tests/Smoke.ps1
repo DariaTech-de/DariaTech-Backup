@@ -149,6 +149,12 @@ try {
  if((Get-Content (Join-Path $state 'commands-public.pem') -Raw).Trim() -ne (Get-Content $commandKey -Raw).Trim()){throw 'A reinstall replaced the pinned command key'}
  if((Get-Service DariaTechBackupAgent).Status -ne 'Running'){Start-Service DariaTechBackupAgent}
  if((Get-FileHash (Join-Path $state 'identity.bin')).Hash -ne $identityHash -or (Get-FileHash (Join-Path $state 'engine-credential.bin')).Hash -ne $credentialHash){throw 'Upgrade changed enrolled identity or engine credential'}
+ # Overwriting whole disks is a further local opt-in; a later installer run adds it and keeps what was allowed before.
+ if($preserved.Agent.AllowDiskImageRestore){throw 'Disk image restore must stay disabled without the local /allowimagerestore opt-in'}
+ Invoke-Setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/console=https://localhost:18443','/allowimagerestore=1')
+ $image=(Get-Content $configFile -Raw|ConvertFrom-Json).Agent
+ if(!$image.AllowDiskImageRestore -or !$image.AllowRemoteCommands -or !$image.AllowManagedConfiguration -or $image.ExternalEngineExecutable -ne $externalExe){throw 'Installer did not apply the disk image restore opt-in or discarded earlier settings'}
+ if((Get-FileHash (Join-Path $state 'identity.bin')).Hash -ne $identityHash){throw 'The disk image restore opt-in changed the enrolled identity'}
  Stop-Service DariaTechBackupAgent
  Start-Sleep 3
  if(Get-Process Duplicati.Server -ErrorAction SilentlyContinue){throw 'Engine survived service stop'}

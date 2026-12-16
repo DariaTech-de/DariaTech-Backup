@@ -9,7 +9,7 @@ $brand=Get-Content branding/product.json -Raw | ConvertFrom-Json
 foreach ($value in $brand.PSObject.Properties.Value) { if ($value -is [string] -and ($value.Contains('"') -or $value.Contains("`n"))) { throw 'Unsafe branding value' } }
 # Publish does not remove obsolete files. Recreate only these generated payload directories
 # so a prior full/proprietary publish can never leak stale binaries into the OSS installer.
-foreach ($generated in 'artifacts/windows/agent','artifacts/windows/engine') {
+foreach ($generated in 'artifacts/windows/agent','artifacts/windows/engine','artifacts/windows/shadow-copy') {
  if(Test-Path $generated) {
   if((Get-Item $generated).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Generated payload directory cannot be a link'}
   Remove-Item $generated -Recurse -Force
@@ -26,6 +26,20 @@ if ($LASTEXITCODE) { throw 'Engine publish failed' }
 # interface (with its remote-control and update settings). Only packaged files change, not engine code.
 Remove-Item artifacts/windows/engine/webroot -Recurse -Force
 Copy-Item DariaTech/Agent/local-ui artifacts/windows/engine/webroot -Recurse
+if($WithDiskImage) {
+ # A disk image of a running Windows is read from a shadow copy. The engine loads that support from
+ # Duplicati.Library.WindowsModules.dll next to the program; publishing the server alone does not produce it.
+ # As in the upstream packages, the loader project only carries these files; its own program is left out and
+ # no file of the engine is replaced.
+ dotnet publish Executables/Duplicati.WindowsModulesLoader/Duplicati.WindowsModulesLoader.csproj -c Release -r win-x64 --self-contained true -o artifacts/windows/shadow-copy
+ if ($LASTEXITCODE) { throw 'Shadow copy module publish failed' }
+ $modules=(Resolve-Path artifacts/windows/shadow-copy).Path
+ foreach($file in Get-ChildItem $modules -Recurse -File | Where-Object { $_.Name -notlike 'Duplicati.WindowsModulesLoader.*' -and $_.Extension -ne '.pdb' }) {
+  $target=Join-Path artifacts/windows/engine $file.FullName.Substring($modules.Length+1)
+  if(!(Test-Path $target)){New-Item -ItemType Directory (Split-Path $target) -Force | Out-Null;Copy-Item $file.FullName $target}
+ }
+ foreach($required in 'Duplicati.Library.WindowsModules.dll','Vanara.PInvoke.VssApi.dll','ijwhost.dll'){if(!(Test-Path (Join-Path artifacts/windows/engine $required))){throw "Shadow copy support missing from the engine payload: $required"}}
+}
 $restricted=Get-ChildItem artifacts/windows/engine -Recurse -File | Where-Object { $_.Name -match '(?i)(Proprietary|Office365|GoogleWorkspace|DiskImage).*\.(dll|exe)$' }
 if($WithDiskImage) {
  if(!($restricted | Where-Object { $_.Name -eq 'Duplicati.Proprietary.DiskImage.dll' })){throw 'Disk image module missing from the engine payload'}

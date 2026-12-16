@@ -6,8 +6,11 @@
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -ne 'true'){throw 'The disk image test requires an ephemeral GitHub Actions runner'}
 Set-Location (Join-Path $PSScriptRoot '../../..')
-$engine=Join-Path (Get-Location) 'Executables/Duplicati.Server/bin/Release/net10.0/Duplicati.Server.dll'
-if(!(Test-Path (Join-Path (Split-Path $engine) 'Duplicati.Proprietary.DiskImage.dll'))){throw 'Build the engine with -p:DariaTechOssOnly=false first'}
+# The engine under test is the payload of the private installer, so the test covers what gets installed.
+$engine=Join-Path (Get-Location) 'artifacts/windows/engine/Duplicati.Server.exe'
+foreach($required in 'Duplicati.Server.exe','Duplicati.Proprietary.DiskImage.dll','Duplicati.Library.WindowsModules.dll'){
+ if(!(Test-Path (Join-Path (Split-Path $engine) $required))){throw "Run scripts/build-windows-installer.ps1 -WithDiskImage first: $required is missing"}
+}
 $work=Join-Path $env:RUNNER_TEMP ('dariatech-image-'+[Guid]::NewGuid());New-Item -ItemType Directory $work|Out-Null
 $sourceFile=Join-Path $work 'source.vhdx';$targetFile=Join-Path $work 'target.vhdx'
 function Invoke-DiskPart([string[]]$commands) {
