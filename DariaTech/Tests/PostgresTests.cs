@@ -513,6 +513,95 @@ public sealed class PostgresTests
   Assert.That(await db.Audit.CountAsync(x=>x.Resource==id.ToString()),Is.EqualTo(2));
  }
 
+ [Test]public async Task DiskImageJobIsCreatedFromTheFormAndRestoredOnlyOntoAListedDiskAfterConfirmation()
+ {
+  var(t,site)=await Customer();using var agent=factory.CreateClient(new(){BaseAddress=new Uri("https://localhost")});
+  using var enrolled=await agent.PostAsJsonAsync("/api/v1/agent/enroll",new EnrollmentRequest(await Token(t,site),"Image-PC","Windows","0.2.0","win-x64"));var identity=(await enrolled.Content.ReadFromJsonAsync<EnrollmentResponse>())!;
+  agent.DefaultRequestHeaders.Authorization=new("Bearer",identity.Credential);agent.DefaultRequestHeaders.Add("X-Device-Id",identity.DeviceId.ToString());
+  using var admin=await Login(UserRole.SuperAdmin);await using var db=Db();var store=factory.Services.GetRequiredService<ISecretStore>();
+  using var key=System.Security.Cryptography.ECDsa.Create();key.ImportFromPem(File.ReadAllText(Path.Combine(directory,"commands.pem")));
+  string Form(string html){var m=Regex.Match(html,"name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");Assert.That(m.Success,Is.True);return WebUtility.HtmlDecode(m.Groups[1].Value);}
+  const string system=@"\\.\PHYSICALDRIVE0",spare=@"\\.\PHYSICALDRIVE1";
+  DiskEntry[] reported=[new(system,"Samsung SSD 980",512110190592,true),new(spare,"WD Elements",1000204886016,false)];
+  var form=await admin.GetStringAsync($"/BackupEdit?deviceId={identity.DeviceId}");Assert.That(WebUtility.HtmlDecode(form),Does.Contain("Ganzer Datenträger (Image)"));
+
+  // The disk picker asks the device; the answer is a disk list and nothing else.
+  using var asked=await admin.PostAsync("/BackupEdit?handler=Disks",new FormUrlEncodedContent(new Dictionary<string,string>{{"deviceId",identity.DeviceId.ToString()},{"__RequestVerificationToken",Form(form)}}));
+  Assert.That(asked.StatusCode,Is.EqualTo(HttpStatusCode.OK));using var askedDoc=System.Text.Json.JsonDocument.Parse(await asked.Content.ReadAsStringAsync());var listId=askedDoc.RootElement.GetProperty("id").GetGuid();
+  var listing=CommandProtocol.Verify((await agent.GetFromJsonAsync<SignedCommand[]>("/api/v1/agent/commands"))!.Single(),key,identity.DeviceId,DateTimeOffset.UtcNow);
+  Assert.That(listing.Action,Is.EqualTo(RemoteAction.ListDisks));Assert.That(listing.LocalJobId,Is.EqualTo("0"));
+  using var noDisk=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{listId}/receipt",new CommandReceipt("Completed",null,null,new RestoreCatalog([],[],false,[new(@"C:\","Volume",1,false)])));Assert.That(noDisk.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest),"whole disks only");
+  using var mixed=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{listId}/receipt",new CommandReceipt("Completed",null,null,new RestoreCatalog([],[new(@"C:\Users\",null,true)],false,reported)));Assert.That(mixed.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest));
+  using var missing=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{listId}/receipt",new CommandReceipt("Completed",null,null,new RestoreCatalog([],[],false)));Assert.That(missing.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest));
+  using var answered=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{listId}/receipt",new CommandReceipt("Completed",null,null,new RestoreCatalog([],[],false,reported)));Assert.That(answered.StatusCode,Is.EqualTo(HttpStatusCode.NoContent));
+  using(var shown=System.Text.Json.JsonDocument.Parse(await admin.GetStringAsync($"/BackupEdit?handler=Query&deviceId={identity.DeviceId}&id={listId}")))
+  {
+   Assert.That(shown.RootElement.GetProperty("ok").GetBoolean(),Is.True);var disks=shown.RootElement.GetProperty("disks").EnumerateArray().ToArray();
+   Assert.That(disks.Select(x=>x.GetProperty("path").GetString()),Is.EqualTo(new[]{system,spare}));Assert.That(disks.Select(x=>x.GetProperty("inUse").GetBoolean()),Is.EqualTo(new[]{true,false}));
+  }
+
+  // The form stores one whole disk as the source; file sources and exclusions do not exist for an image.
+  Dictionary<string,string> Job(string disk)=>new(){{"DeviceId",identity.DeviceId.ToString()},{"Name","System-Image"},{"Provider","DiskImage"},{"ImageDisk",disk},{"Sources","C:\\Daten"},{"Excludes","*.tmp"},{"DestinationKey","b2"},
+   {"dest.b2.host","kunde-backup"},{"dest.b2.path","image"},{"dest.b2.opt.b2-accountid","key-id-123"},{"dest.b2.opt.b2-applicationkey","b2-secret-value-456"},{"Passphrase","image-passphrase-123456"},{"KeepVersions","5"},{"RepeatHours","168"},{"__RequestVerificationToken",Form(form)}};
+  using(var volume=await admin.PostAsync("/BackupEdit",new FormUrlEncodedContent(Job(@"C:\")))){Assert.That(volume.StatusCode,Is.EqualTo(HttpStatusCode.OK));Assert.That(await db.ManagedJobs.AnyAsync(x=>x.DeviceId==identity.DeviceId),Is.False,"a drive letter is not a disk");}
+  using var created=await admin.PostAsync("/BackupEdit",new FormUrlEncodedContent(Job(system)));Assert.That(created.StatusCode,Is.EqualTo(HttpStatusCode.Redirect),Regex.Match(await created.Content.ReadAsStringAsync(),"form-error[^<]*<").Value);
+  var managed=await db.ManagedJobs.SingleAsync(x=>x.DeviceId==identity.DeviceId);
+  var definition=DariaTech.Console.Api.ConfigurationApi.Read(store,await db.ConfigurationRevisions.SingleAsync(x=>x.ManagedJobId==managed.Id));
+  Assert.That(definition.DiskImage,Is.EqualTo(new DiskImageSource(system)));Assert.That(definition.Sources,Is.Empty);Assert.That(definition.Filters,Is.Empty);Assert.That(ConfigurationPolicy.Valid(definition),Is.True);
+  var edit=WebUtility.HtmlDecode(await admin.GetStringAsync($"/BackupEdit?deviceId={identity.DeviceId}&id={managed.Id}"));Assert.That(edit,Does.Contain("value=\""+system+"\""));
+  using var api=await Login(UserRole.Administrator);using var csrf=System.Text.Json.JsonDocument.Parse(await api.GetStringAsync("/api/v1/management/csrf"));api.DefaultRequestHeaders.Add("X-CSRF-Token",csrf.RootElement.GetProperty("token").GetString());
+  using var asFiles=await api.PutAsJsonAsync($"/api/v1/management/managed-jobs/{managed.Id}",new ConfigurationInput(1,definition with{DiskImage=null,Sources=["C:\\Daten"]}));
+  Assert.That(asFiles.StatusCode,Is.EqualTo(HttpStatusCode.Conflict),"an image job does not turn into a file job on the same backup chain");
+  using var received=await agent.PostAsJsonAsync($"/api/v1/agent/configurations/{managed.Id}/receipt",new ConfigurationReceipt(1,"41","Applied"));Assert.That(received.StatusCode,Is.EqualTo(HttpStatusCode.NoContent));
+  var job=await db.Jobs.SingleAsync(x=>x.DeviceId==identity.DeviceId);
+
+  // Guided restore: version, target disk, explicit confirmation.
+  async Task<HttpResponseMessage> Guide(Dictionary<string,string> values,string query="")
+  {var page=await admin.GetStringAsync($"/JobActions?id={job.Id}{query}");values["JobId"]=job.Id.ToString();values["__RequestVerificationToken"]=Form(page);return await admin.PostAsync("/JobActions?handler=Guide",new FormUrlEncodedContent(values));}
+  async Task Answer(RemoteAction action,RestoreCatalog catalog)
+  {
+   await using var scoped=Db();var c=await scoped.Commands.Where(x=>x.DeviceId==identity.DeviceId&&x.Action==action).OrderByDescending(x=>x.Expires).FirstAsync();
+   c.Status="Completed";c.EncryptedCatalog=store.Protect(c.TenantId,$"catalog:{c.Id}",System.Text.Json.JsonSerializer.Serialize(catalog));await scoped.SaveChangesAsync();
+  }
+  var start=WebUtility.HtmlDecode(await admin.GetStringAsync($"/JobActions?id={job.Id}"));
+  Assert.That(start,Does.Contain("Datenträger wiederherstellen").And.Contain("Zieldatenträger wählen").And.Not.Contain("Dateien wählen"));
+  using(var r=await Guide(new(){{"step","versions"}}))Assert.That(r.StatusCode,Is.EqualTo(HttpStatusCode.Redirect));
+  var version=new DateTimeOffset(2026,11,3,2,0,0,TimeSpan.Zero);await Answer(RemoteAction.ListRestorePoints,new([new(version,9,512110190592)],[],false));
+  var query=$"&point={Uri.EscapeDataString(version.ToString("O"))}";
+  Assert.That(WebUtility.HtmlDecode(await admin.GetStringAsync($"/JobActions?id={job.Id}")),Does.Contain(version.ToString("O")).And.Contain("Abbild des Datenträgers"));
+  // The list the device sent a few minutes ago for the job form is shown again; it can be reloaded at any time.
+  Assert.That(WebUtility.HtmlDecode(await admin.GetStringAsync($"/JobActions?id={job.Id}{query}")),Does.Contain("Datenträger neu laden").And.Contain("WD Elements").And.Not.Contain("Wohin wiederherstellen?"));
+  using(var r=await Guide(new(){{"step","disks"},{"point",version.ToString("O")}},query))Assert.That(r.StatusCode,Is.EqualTo(HttpStatusCode.Redirect));
+  await Answer(RemoteAction.ListDisks,new([],[],false,reported));
+  var choose=WebUtility.HtmlDecode(await admin.GetStringAsync($"/JobActions?id={job.Id}{query}"));
+  Assert.That(choose,Does.Contain("value=\""+spare+"\"").And.Contain("WD Elements").And.Contain("vollständig überschrieben"));
+  Assert.That(Regex.IsMatch(choose,"<input[^>]*value=\""+Regex.Escape(system)+"\"[^>]*disabled"),Is.True,"the disk the device runs on cannot be chosen");
+  Assert.That(Regex.IsMatch(choose,"<input[^>]*value=\""+Regex.Escape(spare)+"\"[^>]*disabled"),Is.False);
+  using(var unconfirmed=await Guide(new(){{"step","image"},{"point",version.ToString("O")},{"disk",spare}},query))Assert.That(WebUtility.HtmlDecode(await unconfirmed.Content.ReadAsStringAsync()),Does.Contain("Bitte bestätigen"));
+  using(var noTarget=await Guide(new(){{"step","image"},{"point",version.ToString("O")},{"disk",@"C:\"},{"confirmOverwrite","true"}},query))Assert.That(WebUtility.HtmlDecode(await noTarget.Content.ReadAsStringAsync()),Does.Contain("Bitte den Zieldatenträger wählen"));
+  Assert.That(await db.Commands.AnyAsync(x=>x.JobId==job.Id&&x.Action==RemoteAction.RestoreDiskImage),Is.False);
+  using(var ok=await Guide(new(){{"step","image"},{"point",version.ToString("O")},{"disk",spare},{"confirmOverwrite","true"}},query))Assert.That(ok.StatusCode,Is.EqualTo(HttpStatusCode.Redirect));
+  var restore=await db.Commands.AsNoTracking().SingleAsync(x=>x.JobId==job.Id&&x.Action==RemoteAction.RestoreDiskImage);
+  var selection=new DiskImageRestoreSelection(1,version,spare,true);
+  Assert.That(restore.Status,Is.EqualTo("AwaitingApproval"),"two administrators exist, so a second one approves");
+  Assert.That((await agent.GetFromJsonAsync<SignedCommand[]>("/api/v1/agent/commands"))!,Is.Empty);
+  using var approved=await api.PostAsync($"/api/v1/management/commands/{restore.Id}/approve",null);Assert.That(approved.StatusCode,Is.EqualTo(HttpStatusCode.NoContent));
+  var command=CommandProtocol.Verify((await agent.GetFromJsonAsync<SignedCommand[]>("/api/v1/agent/commands"))!.Single(),key,identity.DeviceId,DateTimeOffset.UtcNow);
+  Assert.That(command.Action,Is.EqualTo(RemoteAction.RestoreDiskImage));Assert.That(command.DiskImageRestore,Is.EqualTo(selection));Assert.That(command.LocalJobId,Is.EqualTo("41"));
+
+  // The API applies the same rules, and the device's refusal reaches the operator in plain words.
+  using var outdated=await api.PostAsJsonAsync("/api/v1/management/commands",new CommandInput(job.Id,RemoteAction.RestoreDiskImage,null,15,DiskImageRestore:selection with{ConfigurationRevision=2}));Assert.That(outdated.StatusCode,Is.EqualTo(HttpStatusCode.Conflict));
+  using var silent=await api.PostAsJsonAsync("/api/v1/management/commands",new CommandInput(job.Id,RemoteAction.RestoreDiskImage,null,15,DiskImageRestore:selection with{ConfirmOverwrite=false}));Assert.That(silent.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest));
+  using var technician=await Login(UserRole.Technician);using var technicianCsrf=System.Text.Json.JsonDocument.Parse(await technician.GetStringAsync("/api/v1/management/csrf"));technician.DefaultRequestHeaders.Add("X-CSRF-Token",technicianCsrf.RootElement.GetProperty("token").GetString());
+  using var forbidden=await technician.PostAsJsonAsync("/api/v1/management/commands",new CommandInput(job.Id,RemoteAction.RestoreDiskImage,null,15,DiskImageRestore:selection));Assert.That(forbidden.StatusCode,Is.EqualTo(HttpStatusCode.Forbidden));
+  var files=new BackupJob{TenantId=t.Id,DeviceId=identity.DeviceId,LocalId="42",Name="Dateien"};db.Jobs.Add(files);await db.SaveChangesAsync();
+  using var notAnImage=await api.PostAsJsonAsync("/api/v1/management/commands",new CommandInput(files.Id,RemoteAction.RestoreDiskImage,null,15,DiskImageRestore:selection));Assert.That(notAnImage.StatusCode,Is.EqualTo(HttpStatusCode.Conflict));
+  using var refused=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{restore.Id}/receipt",new CommandReceipt("Rejected",null,"DiskImageTargetInUse"));Assert.That(refused.StatusCode,Is.EqualTo(HttpStatusCode.NoContent));
+  Assert.That(WebUtility.HtmlDecode(await admin.GetStringAsync($"/JobActions?id={job.Id}")),Does.Contain("wird vom laufenden System verwendet"));
+  using var run=await api.PostAsJsonAsync("/api/v1/management/commands",new CommandInput(job.Id,RemoteAction.RunBackup,null,15));Assert.That(run.StatusCode,Is.EqualTo(HttpStatusCode.Created));
+  using var runDoc=System.Text.Json.JsonDocument.Parse(await run.Content.ReadAsStringAsync());
+  using var wrongCode=await agent.PostAsJsonAsync($"/api/v1/agent/commands/{runDoc.RootElement.GetProperty("id").GetGuid()}/receipt",new CommandReceipt("Rejected",null,"DiskImageTargetInUse"));Assert.That(wrongCode.StatusCode,Is.EqualTo(HttpStatusCode.BadRequest));
+ }
  [Test]public async Task FolderBrowseAndDestinationTestAreSignedDeviceQueries()
  {
   var(t,site)=await Customer();using var agent=factory.CreateClient(new(){BaseAddress=new Uri("https://localhost")});

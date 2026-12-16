@@ -92,6 +92,34 @@ document.querySelectorAll('[data-destination-mode]').forEach(radio => radio.addE
   browser.querySelectorAll('[data-browse-path]').forEach(b => b.addEventListener('click', () => open(b.dataset.browsePath)));
  }
 
+ // Disk picker for a whole-disk image: the device lists its disks, one of them becomes the source.
+ const disks = document.querySelector('[data-disks]');
+ if (disks) {
+  const list = disks.querySelector('[data-disks-list]'), status = disks.querySelector('[data-disks-status]'), input = document.querySelector('[data-disk-input]');
+  disks.querySelector('[data-disks-load]').addEventListener('click', async () => {
+   list.replaceChildren(); status.classList.remove('bad'); status.textContent = waitText(0);
+   const data = new FormData(); data.set('deviceId', deviceId());
+   const started = await post('Disks', data);
+   if (started.error) { status.textContent = started.error; status.classList.add('bad'); return; }
+   await poll(started.id, result => {
+    if (!result.ok) { status.textContent = result.message; status.classList.add('bad'); return; }
+    status.textContent = result.disks.length === 0 ? 'Das Gerät meldet keine Datenträger.' : '';
+    for (const disk of result.disks) {
+     const li = document.createElement('li');
+     const label = document.createElement('span'); label.title = disk.path;
+     label.textContent = `${disk.name || disk.path} · ${disk.size} · ${disk.path}${disk.inUse ? ' · enthält das laufende System oder ist in Verwendung' : ''}`;
+     const choose = document.createElement('button'); choose.type = 'button'; choose.className = 'button secondary small'; choose.textContent = 'Auswählen';
+     choose.addEventListener('click', () => {
+      input.value = disk.path;
+      list.querySelectorAll('button').forEach(b => { b.textContent = 'Auswählen'; });
+      choose.textContent = 'Ausgewählt';
+     });
+     li.append(label, choose); list.append(li);
+    }
+   }, i => { status.textContent = waitText(i); });
+  });
+ }
+
  const secret = document.querySelector('[data-passphrase]');
  if (secret) {
   const input = secret.querySelector('[data-passphrase-input]'), status = secret.querySelector('[data-passphrase-status]'), copy = secret.querySelector('[data-passphrase-copy]');

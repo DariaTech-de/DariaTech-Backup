@@ -24,6 +24,11 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
  [BindProperty]public string? ProxmoxStorage {get;set;}
  [BindProperty]public bool ConfirmGuestImport {get;set;}
  public bool Proxmox {get;private set;}
+ // Whole-disk image job: restore writes a version back to a whole disk instead of files into a folder.
+ public bool DiskImage {get;private set;}
+ public string? ImageSourceDisk {get;private set;}
+ public DiskEntry[]? Disks {get;private set;}
+ public RemoteCommand? DiskQuery {get;private set;}
  [BindProperty]public string? Prefix {get;set;}
  public BackupJob Job {get;private set;}=null!;
  public Device Device {get;private set;}=null!;
@@ -49,7 +54,8 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
  public static string ActionLabel(RemoteAction a)=>a switch
  {
   RemoteAction.RunBackup=>"Backup starten",RemoteAction.StopBackup=>"Lauf stoppen",RemoteAction.VerifyBackup=>"Backup prüfen",RemoteAction.Restore=>"Wiederherstellung",
-  RemoteAction.ListRestorePoints=>"Versionen laden",RemoteAction.ListRestoreFiles=>"Dateien laden",RemoteAction.RestoreSaas=>"Cloud-Wiederherstellung",RemoteAction.RestoreProxmox=>"Proxmox-Wiederherstellung",_=>a.ToString(),
+  RemoteAction.ListRestorePoints=>"Versionen laden",RemoteAction.ListRestoreFiles=>"Dateien laden",RemoteAction.RestoreSaas=>"Cloud-Wiederherstellung",RemoteAction.RestoreProxmox=>"Proxmox-Wiederherstellung",
+  RemoteAction.RestoreDiskImage=>"Image-Wiederherstellung auf Datenträger",RemoteAction.ListDisks=>"Datenträger laden",_=>a.ToString(),
  };
  public static (string Text,string Css) StatusLabel(RemoteCommand c)=>c.Status switch
  {
@@ -71,6 +77,7 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
   "TargetLoginFailed"=>"Das Speicherziel hat die Anmeldung abgelehnt. Benutzername und Passwort (bei Nextcloud/OpenCloud ein App-Passwort) prüfen.",
   "TargetUnreachable"=>"Das Speicherziel ist vom Gerät aus nicht erreichbar (Adresse, Internet oder Firewall prüfen).",
   "DispatchIndeterminate"=>"Das Gerät konnte den Start nicht bestätigen.",
+  var image when image.StartsWith("DiskImage",StringComparison.Ordinal)=>BackupEditModel.DiskError(image),
   var other=>other,
  };
  public async Task<IActionResult> OnGetAsync(Guid id,Guid? catalogId,string? point)
@@ -103,10 +110,32 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
   return RedirectToPage(new{id=JobId});
  }
  // Quick actions and the guided restore post here; all go through the same signed command path.
- public async Task<IActionResult> OnPostGuideAsync(string step,string? point,string? filter,string[]? paths,string? target,string? folder)
+ public async Task<IActionResult> OnPostGuideAsync(string step,string? point,string? filter,string[]? paths,string? target,string? folder,string? disk,bool confirmOverwrite)
  {
   if(!await Load())return NotFound();
   DateTimeOffset? at=DateTimeOffset.TryParse(point,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AssumeUniversal,out var p)?p.ToUniversalTime():null;
+  if(step=="disks")
+  {
+   // The disk list belongs to the device, not to this job; it is requested like the folder browser's listing.
+   var (query,queryError)=await CommandApi.RequestDeviceQuery(Device.Id,RemoteAction.ListDisks,null,null,db,signer,secrets,HttpContext);
+   if(query is null){Error=queryError;Point=at;await LoadGuide();return Page();}
+   return RedirectToPage(new{id=JobId,point=at?.ToString("O")});
+  }
+  if(step=="image")
+  {
+   if(!DiskImage||at is null){Error="Bitte zuerst eine Version wählen.";Point=at;await LoadGuide();return Page();}
+   if(!DiskImagePolicy.ValidDisk(disk)){Error="Bitte den Zieldatenträger wählen.";Point=at;await LoadGuide();return Page();}
+   if(!confirmOverwrite){Error="Bitte bestätigen, dass der Zieldatenträger vollständig überschrieben wird.";Point=at;await LoadGuide();return Page();}
+   var imageResult=await CommandApi.Request(new(JobId,RemoteAction.RestoreDiskImage,null,15,DiskImageRestore:new(Managed?.AppliedRevision??0,at.Value,disk!,true)),db,signer,secrets,HttpContext);
+   if(imageResult is IStatusCodeHttpResult {StatusCode:>=400} refused)
+   {
+    Error=refused.StatusCode==403?"Für die Wiederherstellung fehlt Ihnen die Berechtigung (Administrator)."
+     :refused.StatusCode==409?"Die letzte Änderung dieses Backup-Jobs ist auf dem Gerät noch nicht angewendet. Bitte den nächsten Abgleich abwarten und erneut starten."
+     :"Die Wiederherstellung wurde abgelehnt. Bitte Version und Zieldatenträger prüfen.";
+    Point=at;await LoadGuide();return Page();
+   }
+   return RedirectToPage(new{id=JobId,point=at.Value.ToString("O")});
+  }
   CommandInput? input=step switch
   {
    "run"=>new(JobId,RemoteAction.RunBackup,null,15),"stop"=>new(JobId,RemoteAction.StopBackup,null,15),"verify"=>new(JobId,RemoteAction.VerifyBackup,null,15),
@@ -139,6 +168,13 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
   LastCheck=Commands.FirstOrDefault(x=>x.Action==RemoteAction.VerifyBackup);
   var versions=Commands.FirstOrDefault(x=>x.Action==RemoteAction.ListRestorePoints&&x.EncryptedCatalog is not null);
   if(versions is not null)Versions=ReadCatalog(versions);
+  if(DiskImage)
+  {
+   // The newest disk listing of this device from the last 15 minutes; older ones may no longer match the device.
+   DiskQuery=await db.Commands.Where(x=>x.DeviceId==Device.Id&&x.JobId==null&&x.Action==RemoteAction.ListDisks&&x.Expires>now.AddMinutes(-15)).OrderByDescending(x=>x.Expires).FirstOrDefaultAsync();
+   if(DiskQuery is {Status:"Completed",EncryptedCatalog:not null} listed)Disks=ReadCatalog(listed).Disks??[];
+   Waiting|=DiskQuery is {Status:"Pending"} pending&&pending.Expires>now;
+  }
   if(Point is {} point)
   {
    foreach(var c in Commands.Where(x=>x.Action==RemoteAction.ListRestoreFiles&&x.EncryptedCatalog is not null))
@@ -177,6 +213,7 @@ public sealed class JobActionsModel(ManagementDb db,CommandSigning signer,ISecre
   {
    var revision=await db.ConfigurationRevisions.SingleAsync(x=>x.ManagedJobId==managed.Id&&x.Revision==managed.LatestRevision);
    var definition=ConfigurationApi.Read(secrets,revision);Proxmox=definition.Proxmox is not null;
+   DiskImage=definition.DiskImage is not null;ImageSourceDisk=definition.DiskImage?.Disk;
    var source=definition.Saas;Provider=source?.Provider;DirectoryTenant=source?.DirectoryTenant;
   }
   Commands=await db.Commands.Where(x=>x.JobId==JobId).OrderByDescending(x=>x.Expires).Take(50).ToListAsync();

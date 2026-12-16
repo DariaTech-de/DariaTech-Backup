@@ -19,6 +19,7 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
  [BindProperty]public string Provider {get;set;}="Files";
  [BindProperty]public string? SourceMounts {get;set;}
  [BindProperty]public string? ProxmoxGuestIds {get;set;}
+ [BindProperty]public string? ImageDisk {get;set;}
  [BindProperty]public string? Sources {get;set;}="";
  [BindProperty]public string? TargetUrl {get;set;}="";
  [BindProperty]public string? Passphrase {get;set;}
@@ -66,7 +67,8 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
    Name=previous.Name;Sources=string.Join(Environment.NewLine,previous.Sources);TargetUrl=previous.TargetUrl;KeepVersions=previous.KeepVersions;
    FirstRun=previous.Schedule?.Start is {} start?Ui.ToLocal(start):null;
    MaxBackupAgeHours=await db.ManagedJobs.Where(x=>x.Id==ManagedJobId).Select(x=>x.MaxBackupAgeHours).SingleOrDefaultAsync();Days=previous.Schedule?.Days??Enum.GetValues<DayOfWeek>();RepeatHours=previous.Schedule?.RepeatHours??24;
-   Provider=previous.Proxmox is not null?"Proxmox":previous.SourceMounts is not null?"NAS":previous.Saas?.Provider.ToString()??"Files";
+   Provider=previous.DiskImage is not null?"DiskImage":previous.Proxmox is not null?"Proxmox":previous.SourceMounts is not null?"NAS":previous.Saas?.Provider.ToString()??"Files";
+   ImageDisk=previous.DiskImage?.Disk;
    ProxmoxGuestIds=previous.Proxmox is {} guests?string.Join(',',guests.GuestIds):null;
    SourceMounts=previous.SourceMounts is {} mounts?string.Join(Environment.NewLine,mounts.Select(m=>m.MountPoint+"|"+m.FileSystemType+"|"+m.RemoteSource)):null;DirectoryTenant=previous.Saas?.DirectoryTenant??"";
    RootTypes=previous.Saas?.RootTypes??[];UserTypes=previous.Saas?.UserTypes??[];
@@ -126,7 +128,7 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
    if(Uri.TryCreate(TargetUrl,UriKind.Absolute,out var target)&&target.Scheme is "s3" or "webdav")storage["use-ssl"]="true";
   }
   SaasSource? cloud=null;
-  if(Provider is not ("Files" or "NAS" or "Proxmox"))
+  if(Provider is not ("Files" or "NAS" or "Proxmox" or "DiskImage"))
   {
    if(!Enum.TryParse<SaasProvider>(Provider,out var kind)||!Enum.IsDefined(kind))validBinding=false;
    else
@@ -155,9 +157,16 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
    if(ids.Length==0||ids.Any(x=>!int.TryParse(x,out _)))validBinding=false;
    else proxmox=new(ids.Select(x=>int.Parse(x,System.Globalization.CultureInfo.InvariantCulture)).ToArray());
   }
-  var definition=new ManagedBackupDefinition(Name,cloud is null&&proxmox is null?Lines(Sources):[],TargetUrl??"",
+  DiskImageSource? image=null;
+  if(Provider=="DiskImage")
+  {
+   ImageDisk=ImageDisk?.Trim();
+   if(!DiskImagePolicy.ValidDisk(ImageDisk))validBinding=false;else image=new(ImageDisk!);
+  }
+  var definition=new ManagedBackupDefinition(Name,cloud is null&&proxmox is null&&Provider!="DiskImage"?Lines(Sources):[],TargetUrl??"",
    string.IsNullOrEmpty(Passphrase)?previous?.Passphrase??"":Passphrase,storage,KeepVersions,
-   (previous?.Filters.Where(x=>x.Include)??[]).Concat(Lines(Excludes).Select(x=>new BackupFilter(false,x))).ToArray(),FirstRun is {} first?new(Ui.FromLocal(first),RepeatHours,Days):null,cloud,sourceMounts,proxmox);
+   // A disk image is always the whole disk; filters would leave holes in it.
+   Provider=="DiskImage"?[]:(previous?.Filters.Where(x=>x.Include)??[]).Concat(Lines(Excludes).Select(x=>new BackupFilter(false,x))).ToArray(),FirstRun is {} first?new(Ui.FromLocal(first),RepeatHours,Days):null,cloud,sourceMounts,proxmox,DiskImage:image);
   // Remove all posted secret values before redisplaying any validation error.
   Passphrase=ClientSecret=RefreshToken=ServiceAccountJson=AuthPassword=AwsSecretKey=null;ModelState.Clear();
   if(!validBinding||!ConfigurationPolicy.Valid(definition))
@@ -181,6 +190,24 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
   var (command,error)=await CommandApi.RequestDeviceQuery(deviceId,RemoteAction.BrowseFolders,new CatalogRequest(null,string.IsNullOrWhiteSpace(path)?null:path.Trim()),null,db,signer,secrets,HttpContext);
   return new JsonResult(command is null?new{error}:new{id=command.Id});
  }
+ // Disk picker for a whole-disk image: asks the agent which disks the device has.
+ public async Task<IActionResult> OnPostDisksAsync(Guid deviceId)
+ {
+  var (command,error)=await CommandApi.RequestDeviceQuery(deviceId,RemoteAction.ListDisks,null,null,db,signer,secrets,HttpContext);
+  return new JsonResult(command is null?new{error}:new{id=command.Id});
+ }
+ public static string DiskError(string? code)=>code switch
+ {
+  "DiskImageModuleMissing"=>"Der Agent auf diesem Gerät enthält das Image-Modul nicht. Dafür wird ein Agent-Paket benötigt, das mit Image-Modul gebaut wurde (siehe Dokumentation „Ganzer Datenträger“).",
+  "DiskImageNotAllowed"=>"Auf diesem Gerät sind Datenträger-Images nicht möglich (nur Windows und Linux mit verwalteter Engine; nicht auf Geräten, die auf bestimmte Ordner beschränkt sind).",
+  "DiskImageRestoreNotAllowed"=>"Die Image-Wiederherstellung ist auf dem Gerät nicht freigegeben. Sie wird bei der Installation des Agenten lokal erlaubt (Windows: /allowimagerestore=1, Linux: --allow-disk-image-restore).",
+  "DiskImageEngineBusy"=>"Auf dem Gerät läuft gerade eine andere Sicherung oder Wiederherstellung. Bitte danach erneut starten.",
+  "DiskImageTargetMissing"=>"Der gewählte Zieldatenträger ist am Gerät nicht (mehr) vorhanden. Bitte die Datenträger neu laden.",
+  "DiskImageTargetInUse"=>"Der gewählte Zieldatenträger wird vom laufenden System verwendet und wird deshalb nicht überschrieben.",
+  "DiskImageListFailed"=>"Das Gerät konnte seine Datenträger nicht auflisten.",
+  "PolicyRejected"=>"Der Agent hat die Anfrage abgelehnt (lokale Richtlinie oder ältere Agent-Version).",
+  _=>"Das Gerät konnte die Anfrage nicht ausführen.",
+ };
  // Shows the stored passphrase of an existing job to an administrator; every view is audited.
  public async Task<IActionResult> OnPostPassphraseAsync()
  {
@@ -225,6 +252,12 @@ public sealed class BackupEditModel(ManagementDb db,ISecretStore secrets,Command
    var catalog=System.Text.Json.JsonSerializer.Deserialize<RestoreCatalog>(secrets.Unprotect(c.TenantId,$"catalog:{c.Id}",c.EncryptedCatalog))!;
    ManagementApi.Audit(db,HttpContext,c.TenantId,"device.folders-viewed",c.Id);await db.SaveChangesAsync();
    return new JsonResult(new{done=true,ok=true,folders=catalog.Files.Select(x=>x.Path),truncated=catalog.Truncated});
+  }
+  if(c.Action==RemoteAction.ListDisks)
+  {
+   if(c.Status!="Completed"||c.EncryptedCatalog is null)return new JsonResult(new{done=true,ok=false,message=DiskError(c.ErrorCode)});
+   var listing=System.Text.Json.JsonSerializer.Deserialize<RestoreCatalog>(secrets.Unprotect(c.TenantId,$"catalog:{c.Id}",c.EncryptedCatalog))!;
+   return new JsonResult(new{done=true,ok=true,disks=(listing.Disks??[]).Select(x=>new{path=x.Path,name=x.Name,size=Ui.Size(x.Bytes),inUse=x.InUse})});
   }
   return new JsonResult(new{done=true,ok=c.Status=="Completed",code=c.ErrorCode,detail=c.Detail,message=c.Status=="Completed"?"Verbindung erfolgreich: Der Agent erreicht das Ziel mit diesen Zugangsdaten.":c.ErrorCode switch
   {

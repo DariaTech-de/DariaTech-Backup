@@ -41,7 +41,7 @@ public sealed class SharedSettingsModel(ManagementDb db,ISecretStore secrets):Pa
   var devices=await db.Devices.Where(x=>x.TenantId==c.TenantId&&x.Active).ToDictionaryAsync(x=>x.Id,x=>x.Name);
   var jobs=await db.ManagedJobs.Where(x=>x.TenantId==c.TenantId&&!x.RestoreOnly&&devices.Keys.Contains(x.DeviceId)).ToListAsync();
   var ids=jobs.Select(x=>x.Id).ToList();var revisions=await db.ConfigurationRevisions.Where(x=>ids.Contains(x.ManagedJobId)).ToListAsync();
-  foreach(var j in jobs)if(revisions.SingleOrDefault(x=>x.ManagedJobId==j.Id&&x.Revision==j.LatestRevision) is {} r){var d=ConfigurationApi.Read(secrets,r);if(d.Saas is null&&d.Proxmox is null)Rows.Add(new(j,devices[j.DeviceId],d));}
+  foreach(var j in jobs)if(revisions.SingleOrDefault(x=>x.ManagedJobId==j.Id&&x.Revision==j.LatestRevision) is {} r){var d=ConfigurationApi.Read(secrets,r);if(d.Saas is null&&d.Proxmox is null&&d.DiskImage is null)Rows.Add(new(j,devices[j.DeviceId],d));}
   Rows=Rows.OrderBy(x=>x.Device).ThenBy(x=>x.Job.Name).ToList();Templates=await DestinationTemplates.For(db.DestinationTemplates,c.TenantId).ToListAsync();return true;
  }
  public async Task<IActionResult> OnGetAsync(Guid id)=>await Load(id)?Page():NotFound();

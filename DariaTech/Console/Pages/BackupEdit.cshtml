@@ -5,7 +5,9 @@
 @{
  var isNew = Model.ManagedJobId is null;
  ViewData["Title"] = isNew ? "Backup-Job anlegen" : "Backup-Job bearbeiten";
- var providers = new[]{("Files","Dateien und Ordner","device"),("NAS","NAS-Freigabe","server"),("Proxmox","Proxmox VM/LXC","server"),("Microsoft365","Microsoft 365","cloud"),("GoogleWorkspace","Google Workspace","cloud")};
+ var providers = new[]{("Files","Dateien und Ordner","device"),("DiskImage","Ganzer Datenträger (Image)","shield"),("NAS","NAS-Freigabe","server"),("Proxmox","Proxmox VM/LXC","server"),("Microsoft365","Microsoft 365","cloud"),("GoogleWorkspace","Google Workspace","cloud")};
+ // Disk images are available for Windows and Linux devices.
+ if(Model.IsMac){providers=providers.Where(x=>x.Item1!="DiskImage").ToArray();}
 }
 <nav class="breadcrumb" aria-label="Brotkrümel"><a href="/Devices">Geräte</a><span aria-hidden="true">/</span><a href="/Device?id=@Model.DeviceId">@Model.Device.Name</a><span aria-hidden="true">/</span><span aria-current="page">@ViewData["Title"]</span></nav>
 <div class="page-heading"><div><span class="eyebrow">@Model.Device.Name</span><h1>@ViewData["Title"]</h1><p class="lead">Quelle, Ziel, Verschlüsselung und Zeitplan – wie in Duplicati, zentral verwaltet.</p></div></div>
@@ -37,6 +39,20 @@
      <ul class="browser-list" data-browser-list></ul>
     </div>
    </div>
+  } else if(Model.Provider=="DiskImage"){
+   <div class="field"><label asp-for="ImageDisk"><span>Datenträger</span><span class="label-hint">der ganze Datenträger mit allen Partitionen</span></label><input asp-for="ImageDisk" required maxlength="100" placeholder="@(Model.IsWindows?"\\\\.\\PhysicalDrive0":"/dev/sda")" data-disk-input /></div>
+   <div class="browser" data-disks>
+    <div class="browser-actions"><button type="button" class="button secondary" data-disks-load>@Ui.Icon("search")Datenträger des Geräts anzeigen</button></div>
+    <p class="browser-status" data-disks-status role="status" aria-live="polite"></p>
+    <ul class="browser-list" data-disks-list></ul>
+   </div>
+   <ul class="steps-list">
+    <li>Gesichert wird der <strong>ganze Datenträger</strong> Block für Block: Partitionstabelle, Startpartition, Windows bzw. Linux, Programme und alle Daten. Für das Betriebssystem wählen Sie den Datenträger, der als „enthält das laufende System“ markiert ist.</li>
+    <li>Die erste Sicherung ist so groß wie der belegte Inhalt des Datenträgers. Danach werden nur geänderte Blöcke übertragen; gelesen wird der Datenträger bei jedem Lauf vollständig, ein Lauf dauert deshalb länger als ein Datei-Backup.</li>
+    <li>Unter Windows liest die Engine eingehängte Laufwerke aus einer Schattenkopie (VSS). Lässt sich keine anlegen, schlägt der Lauf fehl, statt ein uneinheitliches Abbild zu speichern.</li>
+    <li>Die Nummer eines Datenträgers kann sich ändern, wenn Datenträger ein- oder ausgebaut werden. Prüfen Sie die Auswahl nach einem Umbau.</li>
+    <li>Der Agent auf dem Gerät muss mit Image-Modul gebaut sein. „Datenträger des Geräts anzeigen“ meldet, wenn es fehlt.</li>
+   </ul>
   } else if(Model.Provider=="Proxmox"){
    <div class="field"><label asp-for="ProxmoxGuestIds"><span>Proxmox-Gast-IDs</span><span class="label-hint">durch Kommas getrennt</span></label><input asp-for="ProxmoxGuestIds" required placeholder="101, 102" /></div>
    <p class="hint">@Ui.Icon("info")Der Agent muss auf dem Proxmox-Host installiert sein. Vor jeder Sicherung erstellt vzdump vollständige Snapshot-Archive; Gast-IDs und Staging-Speicher müssen lokal freigegeben sein.</p>

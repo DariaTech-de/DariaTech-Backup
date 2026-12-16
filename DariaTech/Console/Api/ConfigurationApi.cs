@@ -67,7 +67,7 @@ public static class ConfigurationApi
    var definition=Read(secrets,old);
    // Rotating the backup passphrase or destination silently makes the existing chain inaccessible.
    if(definition.RestoreOnly!=input.Definition.RestoreOnly)return Results.Conflict(new{code="RestoreOnlyFixed"});
-   if(definition.Passphrase!=input.Definition.Passphrase||definition.TargetUrl!=input.Definition.TargetUrl||!SaasPolicy.SameDirectory(definition.Saas,input.Definition.Saas)||(definition.Proxmox is null)!=(input.Definition.Proxmox is null))return Results.Conflict(new{code="NewBackupChainRequired"});
+   if(definition.Passphrase!=input.Definition.Passphrase||definition.TargetUrl!=input.Definition.TargetUrl||!SaasPolicy.SameDirectory(definition.Saas,input.Definition.Saas)||(definition.Proxmox is null)!=(input.Definition.Proxmox is null)||(definition.DiskImage is null)!=(input.Definition.DiskImage is null))return Results.Conflict(new{code="NewBackupChainRequired"});
    // A taken-over job keeps its marker: the agent decides from its local database whether a rebuild is still due.
    var next=input.Definition with{Adopted=definition.Adopted};if(!ConfigurationPolicy.Valid(next))return Results.BadRequest();
    job.LatestRevision++;job.Name=input.Definition.Name;job.Status="Pending";AddRevision(db,secrets,job,next);
@@ -111,8 +111,9 @@ public static class ConfigurationApi
   {
    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({BitConverter.ToInt64(job.Id.ToByteArray())})");
    var definition=Read(secrets,await db.ConfigurationRevisions.SingleAsync(x=>x.ManagedJobId==job.Id&&x.Revision==job.LatestRevision));
-   // Cloud and Proxmox jobs depend on the host they were provisioned on; they are set up again on the new device.
-   if(definition.Saas is not null||definition.Proxmox is not null)continue;
+   // Cloud, Proxmox and disk image jobs depend on the host they were provisioned on (its tenant, guests or disks);
+   // they are set up again on the new device.
+   if(definition.Saas is not null||definition.Proxmox is not null||definition.DiskImage is not null)continue;
    var adopted=definition with{Adopted=true};if(!ConfigurationPolicy.Valid(adopted))continue;
    job.DeviceId=target.Id;job.LatestRevision++;job.AppliedRevision=0;job.LastReportedRevision=0;job.LocalJobId=null;job.UnreportedSince=null;job.Status="Pending";job.HandoverFromDeviceId=old.Id;
    AddRevision(db,secrets,job,adopted);ManagementApi.Audit(db,ctx,job.TenantId,"backup.taken-over",job.Id);moved++;

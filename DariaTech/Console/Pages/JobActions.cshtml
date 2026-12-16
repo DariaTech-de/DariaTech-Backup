@@ -18,7 +18,7 @@
 @if(restoreOnly){<p class="notice-inline">@Ui.Icon("info")Dieses Gerät liest das Backup eines anderen Geräts direkt aus dem Speicherziel. Es sichert darüber nichts.</p>}
 
 <section class="card restore-guide" id="restore">
- <div class="card-head"><div><h2>Wiederherstellen</h2><span class="sub">In drei Schritten: Version wählen, Dateien wählen, Ziel wählen.</span></div></div>
+ <div class="card-head"><div><h2>@(Model.DiskImage?"Datenträger wiederherstellen":"Wiederherstellen")</h2><span class="sub">@(Model.DiskImage?"In drei Schritten: Version wählen, Zieldatenträger wählen, Überschreiben bestätigen.":"In drei Schritten: Version wählen, Dateien wählen, Ziel wählen.")</span></div></div>
 
  <div class="guide-step @(Model.Versions is null?"current":"done")">
   <h3><span class="step-no">1</span>Version wählen</h3>
@@ -29,8 +29,8 @@
    var value=v.Time.ToUniversalTime().ToString("O");
    <label class="choice-option compact"><input type="radio" name="point" value="@value" checked="@(Model.Point is {} p&&Math.Abs((p-v.Time).TotalSeconds)<1?"checked":null)" required />
     <span><strong>@v.Time.ToLocalTime().ToString("dddd, dd.MM.yyyy HH:mm", new System.Globalization.CultureInfo("de-DE")) Uhr</strong>
-     <span class="sub">@(v.Files is >0?$"{v.Files} Dateien · {Ui.Size(v.Bytes??0)}":"Größe wird beim Laden der Dateien ermittelt")</span></span></label>}
-   <div class="form-actions"><button class="button" type="submit">Weiter: Dateien dieser Version</button></div>
+     <span class="sub">@(Model.DiskImage?(v.Bytes is >0?$"Abbild des Datenträgers · {Ui.Size(v.Bytes??0)}":"Abbild des Datenträgers"):v.Files is >0?$"{v.Files} Dateien · {Ui.Size(v.Bytes??0)}":"Größe wird beim Laden der Dateien ermittelt")</span></span></label>}
+   <div class="form-actions"><button class="button" type="submit">@(Model.DiskImage?"Weiter: Zieldatenträger wählen":"Weiter: Dateien dieser Version")</button></div>
   </form>
   }else if(Model.Versions is not null){<p class="card-empty">@Ui.Icon("info")Im Speicherziel wurde noch keine Version gefunden. Lief schon ein Backup?</p>}
   <form method="post" asp-page-handler="Guide" class="inline-actions">
@@ -39,7 +39,40 @@
   </form>
  </div>
 
- @if(Model.Point is {} point){
+ @if(Model.DiskImage&&Model.Point is {} imagePoint){
+ <div class="guide-step current">
+  <h3><span class="step-no">2</span>Zieldatenträger wählen <span class="sub inline">Version vom @imagePoint.ToLocalTime().ToString("dd.MM.yyyy HH:mm") Uhr</span></h3>
+  <form method="post" asp-page-handler="Guide" class="inline-actions">
+   <input type="hidden" name="JobId" value="@Model.JobId" /><input type="hidden" name="step" value="disks" /><input type="hidden" name="point" value="@pointValue" />
+   <button class="button @(Model.Disks is null?"":"secondary")" type="submit">@(Model.Disks is null?"Datenträger vom Gerät laden":"Datenträger neu laden")</button>
+  </form>
+  @if(Model.DiskQuery is {} query&&query.Status is not ("Completed" or "Pending" or "Accepted")){<p class="form-error" role="alert">@BackupEditModel.DiskError(query.ErrorCode)</p>}
+  @if(Model.DiskQuery is {Status:"Pending"} unanswered&&unanswered.Expires<=DateTimeOffset.UtcNow){<p class="form-error" role="alert">Das Gerät hat nicht geantwortet. Ist es online und sind Fernbefehle auf dem Gerät freigegeben?</p>}
+  @if(Model.Disks is {} disks){
+  var free=disks.Where(x=>!x.InUse).ToArray();
+  <form method="post" asp-page-handler="Guide">
+   <input type="hidden" name="JobId" value="@Model.JobId" /><input type="hidden" name="step" value="image" /><input type="hidden" name="point" value="@pointValue" />
+   @if(disks.Length==0){<p class="card-empty">@Ui.Icon("info")Das Gerät meldet keine Datenträger.</p>}
+   <div class="choice">
+   @foreach(var d in disks){
+    <label class="choice-option compact"><input type="radio" name="disk" value="@d.Path" disabled="@(d.InUse?"disabled":null)" required />
+     <span><strong>@(string.IsNullOrWhiteSpace(d.Name)?d.Path:d.Name) · @Ui.Size(d.Bytes)</strong>
+      <span class="sub"><span class="code">@d.Path</span>@(d.InUse?" · wird vom laufenden System verwendet und kann nicht überschrieben werden":"")@(!d.InUse&&Model.ImageSourceDisk is {} src&&!restoreOnly&&string.Equals(src,d.Path,StringComparison.OrdinalIgnoreCase)?" · Quelle dieses Backups":"")</span></span></label>}
+   </div>
+   @if(free.Length==0&&disks.Length>0){<p class="notice-inline">@Ui.Icon("info")An diesem Gerät gibt es keinen freien Datenträger. Der Datenträger, von dem das Gerät gerade läuft, kann nicht im laufenden Betrieb überschrieben werden: Schließen Sie den Zieldatenträger zusätzlich an dieses oder ein anderes verwaltetes Gerät an (dort über „Auf anderem Gerät wiederherstellen“), oder nutzen Sie das Rettungswerkzeug aus der Dokumentation.</p>}
+   else{
+   <h3><span class="step-no">3</span>Überschreiben bestätigen</h3>
+   <label class="check"><input type="checkbox" name="confirmOverwrite" value="true" required /><span>Ich bestätige: Der gewählte Datenträger wird <strong>vollständig überschrieben</strong>. Alles, was jetzt darauf gespeichert ist, geht verloren.</span></label>
+   <div class="form-actions"><button class="button" type="submit">@Ui.Icon("check")Datenträger überschreiben und Abbild zurückspielen</button></div>
+   <p class="sub">@(Model.FourEyes?"Ein zweiter Administrator muss die Wiederherstellung unten unter „Verlauf“ freigeben.":"Es gibt nur einen Administrator; die Wiederherstellung startet ohne zweite Freigabe und wird protokolliert.")</p>}
+  </form>}
+  <ul class="steps-list">
+   <li>Der Zieldatenträger muss mindestens so groß sein wie der gesicherte. Das Gerät prüft unmittelbar vor dem Start selbst, dass der Zieldatenträger vorhanden ist und nicht vom laufenden System verwendet wird.</li>
+   <li>Die Image-Wiederherstellung muss auf dem Gerät lokal freigegeben sein (Installation des Agenten mit Image-Wiederherstellung).</li>
+   <li>Nach der Wiederherstellung hat der Datenträger dieselbe Kennung wie das Original. Betreiben Sie Original und Kopie nicht gleichzeitig am selben Windows-System.</li>
+  </ul>
+ </div>}
+ @if(!Model.DiskImage&&Model.Point is {} point){
  <div class="guide-step @(Model.Files is null?"current":"done")">
   <h3><span class="step-no">2</span>Dateien wählen <span class="sub inline">Version vom @point.ToLocalTime().ToString("dd.MM.yyyy HH:mm") Uhr</span></h3>
   <form method="post" asp-page-handler="Guide" class="inline-form">
