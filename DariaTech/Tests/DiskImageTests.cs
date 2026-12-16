@@ -173,6 +173,14 @@ public sealed class DiskImageTests
    var device=Guid.NewGuid();var tenant=Guid.NewGuid();
    DeviceCommand Command(string job,RemoteAction action,DiskImageRestoreSelection? restore=null)=>new(Guid.NewGuid(),tenant,device,job,action,null,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow.AddMinutes(5),DiskImageRestore:restore);
 
+   // Test output only: the engine's own report explains why a finished task counts as failed.
+   async Task Completed(long task,string job)
+   {
+    var receipt=await adapter.TaskReceipt(task,ct.Token);
+    if(receipt.Status!="Completed")TestContext.Progress.WriteLine(Redact(await client.GetStringAsync("/api/v1/task/"+task,ct.Token),password,passphrase)+"\n"+await Report(client,job,ct.Token,password,passphrase));
+    Assert.That(receipt.Status,Is.EqualTo("Completed"),receipt.ErrorCode);
+   }
+
    // The device reports its disks; the test disks are free, so both can be chosen.
    var disks=(await adapter.ListDisks(Command("0",RemoteAction.ListDisks),ct.Token)).Disks!;
    var listedSource=disks.SingleOrDefault(x=>DiskImagePolicy.SameDisk(x.Path,sourceDisk!));var listedTarget=disks.SingleOrDefault(x=>DiskImagePolicy.SameDisk(x.Path,targetDisk!));
@@ -184,10 +192,10 @@ public sealed class DiskImageTests
    var id=await adapter.ApplyConfiguration(assignment,ct.Token);
    Assert.That(await adapter.ApplyConfiguration(assignment,ct.Token),Is.EqualTo(id));
    var backupTask=await adapter.Dispatch(Command(id,RemoteAction.RunBackup),options,ct.Token);await WaitTask(client,backupTask,ct.Token,password,passphrase);
-   Assert.That((await adapter.TaskReceipt(backupTask,ct.Token)).Status,Is.EqualTo("Completed"));
+   await Completed(backupTask,id);
    var run=(await adapter.ReadJobs(ct.Token)).Single(x=>x.LocalId==id).LastRun!;
    // Test output only: the engine's own report explains a warning or error (test disks, test passphrase).
-   if(run.Status!=RunStatus.Success)TestContext.Progress.WriteLine(Redact(await client.GetStringAsync($"/api/v1/backup/{id}/log?pagesize=3",ct.Token),password,passphrase));
+   if(run.Status!=RunStatus.Success)TestContext.Progress.WriteLine(await Report(client,id,ct.Token,password,passphrase));
    Assert.That(run.Status,Is.EqualTo(RunStatus.Success),run.ErrorCode);Assert.That(run.Bytes,Is.GreaterThan(0));
    Assert.That(Directory.GetFiles(destination),Is.Not.Empty);Assert.That(Directory.GetFiles(destination).All(x=>x.EndsWith(".aes")),Is.True);
    var points=await adapter.ReadCatalog(Command(id,RemoteAction.ListRestorePoints),ct.Token);Assert.That(points.Points,Is.Not.Empty);
@@ -203,7 +211,7 @@ public sealed class DiskImageTests
     Throws.InstanceOf<InvalidOperationException>(),"an image is never restored as files");
 
    var restoreTask=await adapter.Dispatch(Command(id,RemoteAction.RestoreDiskImage,selection),options,ct.Token);await WaitTask(client,restoreTask,ct.Token,password,passphrase);
-   Assert.That((await adapter.TaskReceipt(restoreTask,ct.Token)).Status,Is.EqualTo("Completed"));
+   await Completed(restoreTask,id);
    if(OperatingSystem.IsLinux())Assert.That(await Hash(targetDisk!,listedSource.Bytes,ct.Token),Is.EqualTo(await Hash(sourceDisk!,listedSource.Bytes,ct.Token)),"the restored disk equals the source byte for byte");
 
    // Disaster recovery: another installation only knows the destination and the passphrase (recovery copy,
@@ -218,7 +226,7 @@ public sealed class DiskImageTests
    Assert.That(async()=>await adapter.Dispatch(Command(recoveryId,RemoteAction.RunBackup),options,ct.Token),Throws.InstanceOf<InvalidOperationException>(),"a recovery copy never backs up");
    var recoveryPoints=await adapter.ReadCatalog(Command(recoveryId,RemoteAction.ListRestorePoints),ct.Token);Assert.That(recoveryPoints.Points.Length,Is.EqualTo(points.Points.Length));
    var recoveryTask=await adapter.Dispatch(Command(recoveryId,RemoteAction.RestoreDiskImage,selection with{ConfigurationRevision=4,Snapshot=recoveryPoints.Points[0].Time}),options,ct.Token);await WaitTask(client,recoveryTask,ct.Token,password,passphrase);
-   Assert.That((await adapter.TaskReceipt(recoveryTask,ct.Token)).Status,Is.EqualTo("Completed"));
+   await Completed(recoveryTask,recoveryId);
    if(OperatingSystem.IsLinux())Assert.That(await Hash(targetDisk!,listedSource.Bytes,ct.Token),Is.EqualTo(await Hash(sourceDisk!,listedSource.Bytes,ct.Token)),"the recovery copy restores the same disk");
   }
   finally
@@ -228,6 +236,20 @@ public sealed class DiskImageTests
    Directory.Delete(dir,true);
   }
   static string Tail(string text)=>text.Length>6000?text[^6000..]:text;
+ }
+ // Errors and warnings of the job's latest results, as the engine recorded them.
+ private static async Task<string> Report(HttpClient client,string job,CancellationToken ct,params string[] secrets)
+ {
+  using var log=JsonDocument.Parse(await client.GetStringAsync($"/api/v1/backup/{job}/log?pagesize=3",ct));var text=new System.Text.StringBuilder();
+  if(log.RootElement.ValueKind!=JsonValueKind.Array)return "";
+  foreach(var entry in log.RootElement.EnumerateArray())
+  {
+   var message=DuplicatiAdapter.Get(entry,"Message").ToString();text.Append(DuplicatiAdapter.Get(entry,"Type")).Append(": ");
+   try{using var result=JsonDocument.Parse(message);foreach(var name in new[]{"MainOperation","ParsedResult","Errors","Warnings"})text.Append(name).Append('=').Append(DuplicatiAdapter.Get(result.RootElement,name).ToString()).Append(' ');}
+   catch(JsonException){text.Append(message.Length>3000?message[..3000]:message);}
+   text.Append('\n');
+  }
+  return Redact(text.ToString(),secrets);
  }
  private static string Redact(string text,params string[] secrets){foreach(var secret in secrets)text=text.Replace(secret,"[REDACTED]");return text.Length>12000?text[..12000]:text;}
  private static async Task<string> Hash(string disk,long bytes,CancellationToken ct)

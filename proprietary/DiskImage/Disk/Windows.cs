@@ -108,9 +108,12 @@ namespace Duplicati.Proprietary.DiskImage.Disk
             if (!PhysicalDriveInfo.TryParseWindowsDiskNumber(m_devicePath, out var number))
                 throw new InvalidDataException($"Failed to parse device number from {m_devicePath}");
 
+            // A partition without a drive letter reports the character 0, not null: only real letters are
+            // removed. Progress records would otherwise arrive on the error stream and count as an error.
             var script = @$"
+                $ProgressPreference = 'SilentlyContinue'
                 Get-Partition -DiskNumber {number} |
-                Where-Object DriveLetter -ne $null |
+                Where-Object {{ $_.DriveLetter -match '^[A-Za-z]$' }} |
                 ForEach-Object {{
                     Remove-PartitionAccessPath `
                         -DiskNumber {number} `

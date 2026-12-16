@@ -81,8 +81,10 @@ try {
  $layout=Get-Layout $restored
  if(Compare-Object $expectedLayout $layout){throw "Restored partition table differs:`n$($layout -join "`n")`nexpected:`n$($expectedLayout -join "`n")"}
  $volume=Get-Partition -DiskNumber $restored|Where-Object{$_.Guid -eq $dataGuid}
- if(!$volume.DriveLetter){$volume|Add-PartitionAccessPath -AssignDriveLetter;$volume=Get-Partition -DiskNumber $restored -PartitionNumber $volume.PartitionNumber}
- if(!$volume.DriveLetter){throw 'Restored Windows volume could not be mounted'}
+ if(!$volume){throw 'Restored Windows partition not found'}
+ # A partition without a drive letter reports the character 0.
+ if("$($volume.DriveLetter)" -notmatch '^[A-Za-z]$'){$volume|Add-PartitionAccessPath -AssignDriveLetter;$volume=Get-Partition -DiskNumber $restored -PartitionNumber $volume.PartitionNumber}
+ if("$($volume.DriveLetter)" -notmatch '^[A-Za-z]$'){throw 'Restored Windows volume could not be mounted'}
  $restoredRoot="$($volume.DriveLetter):\"
  $scan=Repair-Volume -DriveLetter $volume.DriveLetter -Scan
  if("$scan" -ne 'NoErrorsFound'){throw "Restored file system is not clean: $scan"}
