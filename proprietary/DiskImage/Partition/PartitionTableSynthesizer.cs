@@ -30,6 +30,163 @@ internal static class PartitionTableSynthesizer
     private const int PartitionEntrySize = PartitionConstants.GptPartitionEntrySize;
 
     /// <summary>
+    /// The largest GPT partition entry array accepted from a backup (the standard array is 16 KiB).
+    /// </summary>
+    private const long MaxGptEntriesSize = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// One write that puts a part of a partition table on the target disk.
+    /// </summary>
+    /// <param name="Offset">The byte offset on the disk.</param>
+    /// <param name="Data">The bytes to write; always whole sectors.</param>
+    internal readonly record struct TableWrite(long Offset, byte[] Data);
+
+    /// <summary>
+    /// Builds the writes that put the partition table of the source disk back on the
+    /// target disk, from the bytes recorded at backup time. The table is written as it
+    /// was: disk identifier, partition attributes, partition type identifiers and MBR
+    /// boot code are kept, which a restored system disk needs to start.
+    /// </summary>
+    /// <param name="metadata">The geometry metadata from the backup.</param>
+    /// <param name="targetDiskSize">The size of the target disk in bytes.</param>
+    /// <param name="targetSectorSize">The sector size of the target disk in bytes.</param>
+    /// <returns>The writes in the order to apply them, or null if the backup has no
+    /// recorded table or the recorded bytes cannot be used on this target. The caller
+    /// then builds a new table with <see cref="SynthesizePartitionTable"/>.</returns>
+    public static IReadOnlyList<TableWrite>? BuildFromRawData(GeometryMetadata metadata, long targetDiskSize, int targetSectorSize)
+    {
+        var table = metadata.PartitionTable;
+        var raw = table?.RawData;
+        if (table == null || raw == null)
+            return null;
+
+        // Partition tables address sectors, so the recorded table only describes
+        // the target if both disks use the same sector size
+        var sectorSize = metadata.Disk?.SectorSize ?? table.SectorSize;
+        if (sectorSize < MbrSize || sectorSize != targetSectorSize)
+            return null;
+
+        return table.Type switch
+        {
+            PartitionTableType.MBR => BuildMbrFromRawData(raw, sectorSize),
+            PartitionTableType.GPT => BuildGptFromRawData(raw, sectorSize, targetDiskSize),
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// Builds the write for a recorded MBR sector.
+    /// </summary>
+    private static IReadOnlyList<TableWrite>? BuildMbrFromRawData(byte[] raw, int sectorSize)
+    {
+        if (raw.Length < MbrSize || raw[510] != 0x55 || raw[511] != 0xAA)
+            return null;
+
+        return [new TableWrite(0, PadToSectors(raw, sectorSize))];
+    }
+
+    /// <summary>
+    /// Builds the writes for a recorded GPT: the primary table as recorded, and the
+    /// backup table derived from it, as the GPT layout defines it.
+    /// </summary>
+    private static IReadOnlyList<TableWrite>? BuildGptFromRawData(byte[] raw, int sectorSize, long targetDiskSize)
+    {
+        var header = sectorSize; // The primary header is in sector 1
+        if (raw.Length < 2L * sectorSize)
+            return null;
+        if (BinaryPrimitives.ReadInt64LittleEndian(raw.AsSpan(header, 8)) != GptSignature)
+            return null;
+
+        var headerSize = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(header + 12, 4));
+        if (headerSize < GptHeaderSize || headerSize > sectorSize)
+            return null;
+
+        var primary = PadToSectors(raw, sectorSize);
+        if (GptHeaderCrc(primary, header, (int)headerSize) != BinaryPrimitives.ReadUInt32LittleEndian(primary.AsSpan(header + 16, 4)))
+            return null;
+
+        var headerLba = BinaryPrimitives.ReadInt64LittleEndian(primary.AsSpan(header + 24, 8));
+        var backupLba = BinaryPrimitives.ReadInt64LittleEndian(primary.AsSpan(header + 32, 8));
+        var firstUsableLba = BinaryPrimitives.ReadInt64LittleEndian(primary.AsSpan(header + 40, 8));
+        var entriesLba = BinaryPrimitives.ReadInt64LittleEndian(primary.AsSpan(header + 72, 8));
+        var numEntries = BinaryPrimitives.ReadUInt32LittleEndian(primary.AsSpan(header + 80, 4));
+        var entrySize = BinaryPrimitives.ReadUInt32LittleEndian(primary.AsSpan(header + 84, 4));
+
+        var entriesSize = (long)numEntries * entrySize;
+        if (headerLba != 1 || entriesLba < 2 || entrySize < PartitionEntrySize || numEntries == 0 || entriesSize > MaxGptEntriesSize)
+            return null;
+
+        var entriesOffset = entriesLba * sectorSize;
+        if (entriesOffset + entriesSize > raw.Length)
+            return null;
+        if (Crc32.Calculate(primary, (int)entriesOffset, (int)entriesSize) != BinaryPrimitives.ReadUInt32LittleEndian(primary.AsSpan(header + 88, 4)))
+            return null;
+
+        var entriesSectors = (entriesSize + sectorSize - 1) / sectorSize;
+        var targetSectors = targetDiskSize / sectorSize;
+
+        // The backup table stays where the source disk had it, so the target matches
+        // the source. A larger target then looks like a disk that was grown. Only if
+        // that place does not exist on the target is the backup table moved to the
+        // end of the target and the primary header updated to point at it.
+        if (backupLba <= firstUsableLba || backupLba >= targetSectors)
+        {
+            backupLba = targetSectors - 1;
+            var lastUsableLba = backupLba - entriesSectors - 1;
+            if (lastUsableLba < firstUsableLba)
+                return null;
+
+            BinaryPrimitives.WriteInt64LittleEndian(primary.AsSpan(header + 32, 8), backupLba);
+            BinaryPrimitives.WriteInt64LittleEndian(primary.AsSpan(header + 48, 8), lastUsableLba);
+            BinaryPrimitives.WriteUInt32LittleEndian(primary.AsSpan(header + 16, 4), GptHeaderCrc(primary, header, (int)headerSize));
+        }
+
+        var backupEntriesLba = backupLba - entriesSectors;
+        if (backupEntriesLba * sectorSize < primary.Length)
+            return null;
+
+        var backupEntries = new byte[entriesSectors * sectorSize];
+        Array.Copy(primary, entriesOffset, backupEntries, 0, entriesSize);
+
+        // The backup header is the primary header with the two header positions
+        // swapped and the entry array position set to the backup array
+        var backupHeader = new byte[sectorSize];
+        Array.Copy(primary, header, backupHeader, 0, sectorSize);
+        BinaryPrimitives.WriteInt64LittleEndian(backupHeader.AsSpan(24, 8), backupLba);
+        BinaryPrimitives.WriteInt64LittleEndian(backupHeader.AsSpan(32, 8), headerLba);
+        BinaryPrimitives.WriteInt64LittleEndian(backupHeader.AsSpan(72, 8), backupEntriesLba);
+        BinaryPrimitives.WriteUInt32LittleEndian(backupHeader.AsSpan(16, 4), GptHeaderCrc(backupHeader, 0, (int)headerSize));
+
+        return
+        [
+            new TableWrite(0, primary),
+            new TableWrite(backupEntriesLba * sectorSize, backupEntries),
+            new TableWrite(backupLba * sectorSize, backupHeader)
+        ];
+    }
+
+    /// <summary>
+    /// Calculates the checksum of a GPT header, which is taken with the checksum field set to zero.
+    /// </summary>
+    private static uint GptHeaderCrc(byte[] buffer, int headerOffset, int headerSize)
+    {
+        var copy = new byte[headerSize];
+        Array.Copy(buffer, headerOffset, copy, 0, headerSize);
+        copy.AsSpan(16, 4).Clear();
+        return Crc32.Calculate(copy, 0, headerSize);
+    }
+
+    /// <summary>
+    /// Returns a copy of the data, extended with zeros to a whole number of sectors.
+    /// </summary>
+    private static byte[] PadToSectors(byte[] data, int sectorSize)
+    {
+        var padded = new byte[(data.Length + sectorSize - 1) / sectorSize * sectorSize];
+        data.CopyTo(padded, 0);
+        return padded;
+    }
+
+    /// <summary>
     /// Synthesizes a partition table (MBR or GPT) from geometry metadata into a byte array.
     /// Auto-detects whether to create MBR or GPT based on the metadata.
     /// </summary>
@@ -361,7 +518,9 @@ internal static class PartitionTableSynthesizer
             return;
 
         var sectorSize = geometryMetadata.Disk.SectorSize;
-        var diskSectors = geometryMetadata.Disk.Sectors;
+        // Calculated from the size: the Sectors field of older backups is a 32-bit
+        // value that is wrong for disks of 1 TiB and more with 512-byte sectors
+        var diskSectors = geometryMetadata.Disk.Size / sectorSize;
 
         // Calculate sizes
         int numPartitionEntries = 128;

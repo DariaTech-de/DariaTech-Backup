@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Duplicati Inc. All rights reserved.
 
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -89,6 +90,12 @@ internal class DiskSourceEntry(SourceProvider provider, IRawDisk disk, string su
             {
                 using var tableData = await table.GetPartitionTableDataAsync(cancellationToken);
                 geometryMetadata.PartitionTable.Size = tableData.Length;
+
+                // Keep the table bytes, so a restore can write the original table back
+                // (same disk identifier, partition attributes and boot code)
+                using var rawTable = new MemoryStream();
+                await tableData.CopyToAsync(rawTable, cancellationToken);
+                geometryMetadata.PartitionTable.RawData = rawTable.ToArray();
             }
             catch
             {

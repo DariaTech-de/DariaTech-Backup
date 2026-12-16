@@ -95,7 +95,7 @@ public class DiskGeometry
     /// <summary>
     /// The number of sectors on the disk.
     /// </summary>
-    public int Sectors { get; set; }
+    public long Sectors { get; set; }
 
     /// <summary>
     /// The type of partition table on the disk.
@@ -137,6 +137,17 @@ public class PartitionTableGeometry
     /// For MBR: the size of the MBR in bytes (typically 512).
     /// </summary>
     public int MbrSize { get; set; }
+
+    /// <summary>
+    /// The partition table exactly as it was read from the source disk, starting at
+    /// byte 0 of the disk. For MBR this is the first sector, including the boot code
+    /// and the disk signature. For GPT this is the protective MBR, the primary GPT
+    /// header and the partition entry array. A restore writes these bytes back so
+    /// that the disk identifier, the partition attributes and the boot code are the
+    /// same as on the source disk. Null in backups made before this was recorded;
+    /// a restore then builds a new partition table from the partition list.
+    /// </summary>
+    public byte[]? RawData { get; set; }
 }
 
 /// <summary>

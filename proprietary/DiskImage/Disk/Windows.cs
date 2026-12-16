@@ -89,14 +89,14 @@ namespace Duplicati.Proprietary.DiskImage.Disk
         }
 
         /// <inheritdoc />
-        public int Sectors
+        public long Sectors
         {
             get
             {
                 if (!m_initialized)
                     throw new InvalidOperationException("Disk not initialized.");
 
-                return (int)(m_size / m_sectorSize);
+                return m_size / m_sectorSize;
             }
         }
 
@@ -104,10 +104,9 @@ namespace Duplicati.Proprietary.DiskImage.Disk
         public async Task<bool> AutoUnmountAsync(CancellationToken cancellationToken)
         {
 
-            if (!int.TryParse(m_devicePath.TrimEnd('/', '\\')[^1..], out var number))
+            // The whole number counts: reading only the last digit would take disk 0 offline for PHYSICALDRIVE10.
+            if (!PhysicalDriveInfo.TryParseWindowsDiskNumber(m_devicePath, out var number))
                 throw new InvalidDataException($"Failed to parse device number from {m_devicePath}");
-            if (number < 0)
-                throw new InvalidDataException($"Parsed invalid device number {number} from {m_devicePath}");
 
             var script = @$"
                 Get-Partition -DiskNumber {number} |

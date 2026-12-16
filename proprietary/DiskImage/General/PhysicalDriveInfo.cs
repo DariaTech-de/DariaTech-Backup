@@ -39,4 +39,24 @@ public class PhysicalDriveInfo
     /// Whether the drive is online.
     /// </summary>
     public bool? Online { get; set; }
+
+    /// <summary>
+    /// Reads the disk number from a Windows physical drive path such as \\.\PHYSICALDRIVE12.
+    /// All trailing digits belong to the number; a path of any other form is rejected.
+    /// </summary>
+    /// <param name="devicePath">The device path to read.</param>
+    /// <param name="number">The disk number, if the path names a physical drive.</param>
+    /// <returns><c>true</c> if the path names a physical drive; otherwise <c>false</c>.</returns>
+    internal static bool TryParseWindowsDiskNumber(string? devicePath, out int number)
+    {
+        number = -1;
+        const string prefix = "PHYSICALDRIVE";
+        var path = (devicePath ?? "").TrimEnd('/', '\\');
+        var digits = 0;
+        while (digits < path.Length && char.IsAsciiDigit(path[^(digits + 1)]))
+            digits++;
+        if (digits is < 1 or > 4 || !path[..^digits].EndsWith(prefix, System.StringComparison.OrdinalIgnoreCase))
+            return false;
+        return int.TryParse(path[^digits..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number);
+    }
 }

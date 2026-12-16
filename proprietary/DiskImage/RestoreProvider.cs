@@ -1148,9 +1148,26 @@ public sealed class RestoreProvider : IRestoreDestinationProviderModule, IDispos
             {
                 try
                 {
-                    var partitionTableData = PartitionTableSynthesizer.SynthesizePartitionTable(_geometryMetadata);
-                    if (partitionTableData != null)
+                    // Prefer the table recorded at backup time: it has the original disk
+                    // identifier, partition attributes and boot code. A table built from
+                    // the partition list has new ones, and a system disk restored with
+                    // it usually needs a boot repair before it starts.
+                    var recordedTable = PartitionTableSynthesizer.BuildFromRawData(_geometryMetadata, _targetDisk.Size, _targetDisk.SectorSize);
+                    var partitionTableData = recordedTable == null ? PartitionTableSynthesizer.SynthesizePartitionTable(_geometryMetadata) : null;
+                    if (recordedTable != null)
                     {
+                        foreach (var write in recordedTable)
+                            await _targetDisk.WriteBytesAsync(write.Offset, write.Data, cancel).ConfigureAwait(false);
+                        Log.WriteInformationMessage(LOGTAG, "PartitionTableRestored",
+                            $"Restored the original {_geometryMetadata.PartitionTable.Type} partition table of the source disk.");
+                    }
+                    else if (partitionTableData != null)
+                    {
+                        Log.WriteWarningMessage(LOGTAG, "PartitionTableRebuilt", null,
+                            _geometryMetadata.PartitionTable.RawData == null
+                                ? "The backup does not contain the original partition table, so a new one is written. The disk gets a new identifier; an operating system on it may need a boot repair before it starts."
+                                : "The partition table in the backup cannot be used on this target disk (different sector size, or the recorded table is not valid), so a new one is written. The disk gets a new identifier; an operating system on it may need a boot repair before it starts.");
+
                         // Write primary partition table at the start of the disk
                         await _targetDisk.WriteBytesAsync(0, partitionTableData, cancel).ConfigureAwait(false);
                         Log.WriteInformationMessage(LOGTAG, "PartitionTableWritten",
