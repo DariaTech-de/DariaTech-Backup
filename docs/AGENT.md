@@ -115,6 +115,17 @@ Restore additionally requires a pre-existing absolute Agent:RestoreRoot under lo
 
 The protected write-ahead command journal is flushed before calling the engine. Duplicate deliveries replay receipts; a crash before durable acceptance yields Indeterminate, never blind re-execution. Engine instance UUIDs change on each managed child start so reused task IDs after a restart cannot be mistaken for the previous command. Task history loss remains pending/unknown rather than claiming success. Review an Indeterminate operation before issuing a new UUID. Do not remove journals during upgrades.
 
+## Disk images
+
+Whole-disk image jobs and their restore are described in [DISK_IMAGE.md](DISK_IMAGE.md) (German). They need an agent
+package built with the engine's disk image module (`build-windows-installer.ps1 -WithDiskImage`,
+`build-unix-agent.py --with-disk-image`); released packages do not contain it. Backup needs no further opt-in on a
+device with managed configuration. Restore overwrites a whole disk and is a separate local opt-in:
+`Agent:AllowDiskImageRestore=true` (installer `/allowimagerestore=1`, Unix `--allow-disk-image-restore`), valid only
+together with `Agent:AllowRemoteCommands`. The agent decides at restore time, on the device, that the target disk
+exists and is neither used by the running system nor holds a local backup destination; it refuses otherwise with a
+`DiskImage…` code. A device limited by `AllowedFileSourceRoots` never images a disk.
+
 ## Incremental history capture
 
 The agent also pages the engine's local result log by stable record ID. A protected atomic spool holds pagination continuation, parsed allowlisted backup statistics and pending deliveries together. Large backlogs continue across service restarts; the cursor advances only with durable captured statistics, and queued batches are removed only after authenticated Console acceptance. Replayed delivery is idempotent by job/run identity. Raw messages/errors, source/target paths and credentials never leave the agent through this channel. Old runs use the result's own backend statistics; absent historical storage usage remains unknown rather than borrowing today's size.

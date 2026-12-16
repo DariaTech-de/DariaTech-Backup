@@ -22,6 +22,8 @@ export DARIATECH_ENGINE_SERVER_DLL="$PWD/Executables/Duplicati.Server/bin/Releas
 dotnet test DariaTech/Tests/DariaTech.Tests.csproj -c Release
 ```
 
+The whole-disk image test (`Category=DiskImageEngine`) needs an engine built with `-p:DariaTechOssOnly=false` and two throw-away test disks; it is skipped unless `DARIATECH_IMAGE_ENGINE_DLL`, `DARIATECH_IMAGE_SOURCE_DISK` and `DARIATECH_IMAGE_TARGET_DISK` are set, and it overwrites the target disk. The "Disk image" workflow runs it on Windows with virtual disks. See [DISK_IMAGE.md](DISK_IMAGE.md).
+
 Without engine DLL, that test is explicitly skipped. Without a test PostgreSQL DSN, DB tests fail setup; they are never silently converted to in-memory tests. The engine fixture uses generated secrets, encrypted local storage, actual engine API task execution and byte-for-byte restore verification. It does not expose test credentials in outputs.
 
 Schema changes: create/review EF migration and snapshot, test upgrade, then run `--migrate` as an explicit operator command. Do not use EnsureCreated or automatic startup migration in production. CI must run the OSS engine checks and management security tests against PostgreSQL. The Windows installer workflow tests SYSTEM provisioning, DPAPI/ACL isolation, enrollment, real engine authentication, heartbeat, upgrade, restart and uninstall. Windows CI also tests process-owned local TCP connections, protected restore roots, signed distinct-version updates, artifact tampering and offline/missing-binary repair. Customer-platform VSS/reboot, arbitrary mid-installer interruption and Authenticode remain release gates.

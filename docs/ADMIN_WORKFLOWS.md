@@ -154,8 +154,10 @@ folder with identical checksums).
   from backup files" / `Duplicati.CommandLine restore <destination URL> --passphrase=…` with the destination URL,
   its credentials and the job passphrase. Keep passphrases also outside the Console (password manager); they are
   in the Console database encrypted with the master key (see platform operation).
-- File restore only: operating system and applications are not part of file backups; a full system restore is out
-  of scope. A **verification** ("Backup prüfen", monthly) checks stored data; it does not replace a restore test, and
+- File jobs restore files only: operating system and applications are not part of them. A whole PC is covered by a
+  separate **disk image job** ("Ganzer Datenträger (Image)") with its own guided restore onto a disk; it needs an
+  agent built with the image module and a local opt-in, see [DISK_IMAGE.md](DISK_IMAGE.md) (German). A
+  **verification** ("Backup prüfen", monthly) checks stored data; it does not replace a restore test, and
   a technically completed restore does not prove that the files are usable until someone opened them.
 - Approval rule (unchanged product decision): restores need a second administrator's approval; with only one active
   administrator account the request is approved by its author and audited as `restore.single-administrator`.
