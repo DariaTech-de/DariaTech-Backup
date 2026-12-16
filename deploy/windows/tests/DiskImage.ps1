@@ -27,7 +27,8 @@ function Get-Layout([int]$number) {
  Get-Partition -DiskNumber $number|Sort-Object Offset|ForEach-Object{'{0}|{1}|{2}|{3}' -f $_.Offset,$_.Size,$_.GptType,$_.Guid}
 }
 function Get-Files([string]$root) {
- Get-ChildItem $root -Recurse -File -Force|Where-Object{$_.FullName -notlike '*System Volume Information*' -and $_.FullName -notlike '*$RECYCLE.BIN*'}|
+ # Windows keeps its own protected folders on every volume; they are neither readable nor part of the comparison.
+ Get-ChildItem $root -Force|Where-Object{$_.Name -notin 'System Volume Information','$RECYCLE.BIN'}|ForEach-Object{if($_.PSIsContainer){Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force}else{$_}}|
   ForEach-Object{'{0}|{1}' -f $_.FullName.Substring($root.Length),(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}|Sort-Object
 }
 try {
