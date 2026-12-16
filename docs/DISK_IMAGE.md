@@ -28,8 +28,9 @@ den neuen Datenträger zusätzlich an diesen oder einen anderen PC mit Agent ans
 Die veröffentlichten Agent-Pakete enthalten das Modul nicht. Sie bauen ein eigenes Paket:
 
 - **Windows, über GitHub:** Actions → „Disk image“ → „Run workflow“ → Haken bei *build_private_installer*. Der Lauf
-  prüft zuerst eine echte Image-Sicherung und -Wiederherstellung auf virtuellen Datenträgern und legt danach den
-  Installer als Artefakt `DariaTechBackupSetup-win-x64-private-image` ab (14 Tage, nur in diesem Repository).
+  baut den Installer, prüft damit eine echte Image-Sicherung und -Wiederherstellung auf virtuellen Datenträgern und
+  legt ihn danach als Artefakt `DariaTechBackupSetup-win-x64-private-image` ab (14 Tage, nur in diesem Repository).
+  Die Schaltfläche erscheint, sobald der Workflow im Hauptzweig liegt.
 - **Windows, lokal** (.NET SDK 10.0.401, Inno Setup 6): `./scripts/build-windows-installer.ps1 -WithDiskImage`
 - **Linux:** `python3 scripts/build-unix-agent.py --rid linux-x64 --with-disk-image`
   (Ergebnis unter `artifacts/unix-image/`, Dateiname endet auf `-private-image.tar.gz`)
@@ -70,7 +71,8 @@ Verhalten:
 
 - Unter Windows werden eingehängte Laufwerke aus einer Schattenkopie (VSS) gelesen, damit das Abbild des laufenden
   Systems in sich stimmig ist. Gelingt die Schattenkopie nicht, schlägt der Lauf fehl, statt ein unbrauchbares
-  Abbild abzulegen.
+  Abbild abzulegen. Die dafür nötigen Dateien enthält nur das Paket mit Image-Modul; das normale Agent-Paket bringt
+  keine Schattenkopie-Unterstützung mit.
 - Jeder Lauf liest den ganzen Datenträger. Hochgeladen wird nur, was sich geändert hat; die Laufzeit hängt aber
   immer von der Datenträgergröße ab.
 - Ein Image-Lauf mit Warnungen gilt als **fehlgeschlagen**: Ein Abbild, dem ein Teil fehlt, stellt kein
@@ -143,27 +145,37 @@ Danach lässt sie sich in Hyper-V (Generation 2 bei GPT/UEFI) starten.
 
 ## 6. Geprüft und nicht geprüft
 
-Geprüft in dieser Entwicklungsumgebung (Linux, Test-Datenträger):
+Geprüft unter **Windows** (Workflow „Disk image“, Windows Server 2025, virtuelle Datenträger, Stand Dezember 2026):
 
-- Sicherung und Wiederherstellung über Agent und Engine, auch über eine Wiederherstellungs-Verbindung ohne lokale
-  Datenbank: Der Zieldatenträger ist Byte für Byte identisch (GPT mit EFI-, reservierter, NTFS- und
-  Wiederherstellungspartition samt Attributen; auch mit 4096-Byte-Sektoren).
+- Der Installer mit Image-Modul wird gebaut; Sicherung und Wiederherstellung laufen mit genau der Engine, die er
+  installiert.
+- Sicherung eines GPT-Datenträgers mit EFI-, reservierter, NTFS- und Wiederherstellungspartition über den Agent,
+  mit eingehängtem NTFS-Laufwerk und Pflicht-Schattenkopie (VSS).
+- Wiederherstellung auf einen zuvor benutzten Datenträger mit eingehängtem Laufwerk, direkt und noch einmal über
+  eine Wiederherstellungs-Verbindung ohne lokale Datenbank. Danach: gleiche Datenträger- und Partitionskennungen,
+  gleiche Partitionsgrenzen und -typen, NTFS ohne Fehler, alle 202 Testdateien mit gleicher Prüfsumme, alter Inhalt
+  des Zieldatenträgers verschwunden.
+- Sperren: Systemdatenträger und der Datenträger mit dem Agent werden als belegt gemeldet; ohne lokale Freigabe,
+  mit veralteter Konfiguration oder fehlendem Ziel startet nichts.
+- Installation als Dienst, Anmeldung an einer Test-Console, Update-Installation mit `/allowimagerestore=1`
+  (Freigabe gesetzt, frühere Einstellungen und Identität erhalten), Deinstallation.
+
+Geprüft unter **Linux** (Entwicklungsumgebung, Test-Datenträger):
+
+- Sicherung und Wiederherstellung über Agent und Engine, auch über eine Wiederherstellungs-Verbindung: Der
+  Zieldatenträger ist Byte für Byte identisch (GPT wie oben; auch mit 4096-Byte-Sektoren).
 - Über die Kommandozeile zusätzlich: MBR-Datenträger mit Startcode, aktiver Partition und logischem Laufwerk
   (identisch), Wiederherstellung auf einen größeren Datenträger, Wiederherstellung einer alten Sicherung mit Warnung.
-- Sperren: Systemdatenträger, schreibgeschützte und eingehängte Datenträger werden nicht als Ziel angeboten; ohne
-  lokale Freigabe, mit veralteter Konfiguration oder fehlendem Ziel startet nichts.
 - Console: Job anlegen, Datenträgerliste, geführte Wiederherstellung mit Bestätigung und Freigabe, gegen PostgreSQL.
-
-Der Workflow „Disk image“ prüft dasselbe unter Windows Server 2025 mit virtuellen Datenträgern: Schattenkopie,
-Wiederherstellung auf einen benutzten Datenträger, gleiche Kennungen, fehlerfreies NTFS, identische Dateien. Das
-Ergebnis des letzten Laufs steht in GitHub unter Actions.
 
 Nicht geprüft:
 
-- Ob ein wiederhergestelltes Windows **startet** (echter PC oder virtuelle Maschine).
+- Ob ein wiederhergestelltes Windows **startet** (echter PC oder virtuelle Maschine). Die Tests arbeiten mit
+  Daten-Datenträgern im Aufbau eines Systemdatenträgers, nicht mit einem laufenden Windows auf `C:`.
+- Die Sicherung des Systemdatenträgers eines laufenden Windows (Schattenkopie von `C:` unter Last).
 - BitLocker-verschlüsselte Systemlaufwerke, Wiederherstellung auf abweichende Hardware.
 - Ein unter Windows erstelltes Image unter Linux zurückspielen (oder umgekehrt).
-- Der Installer mit `/allowimagerestore=1` auf einem echten PC.
+- Windows 10/11 auf einem echten PC; große Datenträger (Laufzeit, Speicherbedarf).
 
 Bitte führen Sie deshalb einmal einen vollständigen Probelauf mit Ihrem eigenen PC durch (Abschnitt 4,
 „Probelauf“), bevor Sie sich auf das Image verlassen.

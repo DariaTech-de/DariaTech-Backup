@@ -119,7 +119,9 @@ The protected write-ahead command journal is flushed before calling the engine. 
 
 Whole-disk image jobs and their restore are described in [DISK_IMAGE.md](DISK_IMAGE.md) (German). They need an agent
 package built with the engine's disk image module (`build-windows-installer.ps1 -WithDiskImage`,
-`build-unix-agent.py --with-disk-image`); released packages do not contain it. Backup needs no further opt-in on a
+`build-unix-agent.py --with-disk-image`); released packages do not contain it. On Windows that package also carries
+the engine's shadow copy support (`Duplicati.Library.WindowsModules.dll`), which the released installer does not
+contain; an image job requires a shadow copy and fails without one. Backup needs no further opt-in on a
 device with managed configuration. Restore overwrites a whole disk and is a separate local opt-in:
 `Agent:AllowDiskImageRestore=true` (installer `/allowimagerestore=1`, Unix `--allow-disk-image-restore`), valid only
 together with `Agent:AllowRemoteCommands`. The agent decides at restore time, on the device, that the target disk
